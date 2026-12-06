@@ -182,10 +182,7 @@ private func fixedEar(heard: String, turns: EngineTurns = EngineTurns(), answeri
 /// Runs `body` in virtual time, handing it the clock the run moves and turns whose decodes run in
 /// it.
 private func inVirtualTime<T: Sendable>(_ body: sending @escaping (HostClock, EngineTurns) async throws -> T) async throws -> T {
-    let clock = ManualHostClock()
-    return try await VirtualTimeExecutor.run(advancing: clock) { time in
-        try await body(clock.clock, EngineTurns(decodingOn: time))
-    }
+    try await VirtualTimeExecutor.run { time, clock in try await body(clock, EngineTurns(decodingOn: time)) }
 }
 
 /// A run in virtual time that never runs out of work spins rather than stalls; the limit cancels
