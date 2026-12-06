@@ -89,7 +89,7 @@ import Testing
         guard case .answered(.inserted(_, _, let landed?, let replaced?), _) = dictation.wait(.zero) else { Issue.record("not inserted"); return }
 
         let takeBack = Turn()
-        _ = Committer.place(InsertRequest("", into: .app(cursor.application), replacing: landed, restoring: replaced), turn: takeBack,
+        _ = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: landed, restoring: replaced)!), turn: takeBack,
                             inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.text == "Call me tomorrow, please")
@@ -122,7 +122,7 @@ import Testing
         let cursor = try field.cursor()
         let turn = Turn()
 
-        let did = Committer.place(InsertRequest(" earlier words", into: .app(cursor.application), replacing: " Earlier words and mine"), turn: turn,
+        let did = Committer.place(InsertRequest(" earlier words", into: .app(cursor.application), takeBack: .init(replacing: " Earlier words and mine")!), turn: turn,
                                   inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.calls.last == .insertText(" Earlier words", replacementRange: NSRange(location: 5, length: 23)))
@@ -214,7 +214,7 @@ import Testing
     private static func takingBackWhatWasJustSaid(into profile: ClientProfile) throws -> (field: FakeTextInputClient, did: [Ended.Did]) {
         let field = FakeTextInputClient(profile, holding: "say")
         let cursor = try field.cursor()
-        let did = place([InsertRequest(" hello", into: .cursorInFront), InsertRequest("", into: .app(cursor.application), replacing: "hello")],
+        let did = place([InsertRequest(" hello", into: .cursorInFront), InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "hello")!)],
                         into: cursor)
         return (field, did)
     }
@@ -244,7 +244,7 @@ import Testing
         let field = FakeTextInputClient(holding: "Start, the" + words)
         let cursor = try field.cursor()
 
-        _ = Committer.place(InsertRequest("earlier", into: .app(cursor.application), replacing: words), turn: Turn(),
+        _ = Committer.place(InsertRequest("earlier", into: .app(cursor.application), takeBack: .init(replacing: words)!), turn: Turn(),
                             inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.text == "Start, the earlier")
@@ -259,7 +259,7 @@ import Testing
 
         _ = Committer.place(Self.request, turn: Turn(), inFront: { InFront.seen(.success(cursor)) })
         #expect(field.text == "say 🫠 hello")
-        _ = Committer.place(InsertRequest("", into: .app(cursor.application), replacing: "🫠 hello"), turn: Turn(), inFront: { InFront.seen(.success(cursor)) })
+        _ = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "🫠 hello")!), turn: Turn(), inFront: { InFront.seen(.success(cursor)) })
         #expect(field.text == "say ")
     }
 
@@ -271,7 +271,7 @@ import Testing
         let cursor = try field.cursor()
         let turn = Turn()
 
-        let did = Committer.place(InsertRequest("", into: .app(cursor.application), replacing: "hello"), turn: turn, inFront: { InFront.seen(.success(cursor)) })
+        let did = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "hello")!), turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.text == "say goodbye")
         #expect(turn.wait(.zero) == .answered(.refused(.wordsCannotBeTakenBack), seen: Self.seenLine))
@@ -483,7 +483,7 @@ import Testing
     func aTakeBackIsAnsweredByWhetherTheClientSaysWhatPrecedesTheCaret(_ profile: ClientProfile) async throws {
         let field = FakeTextInputClient(in: "com.apple.Safari", profile, holding: "say hello")
 
-        let answer = try await Self.send(InsertRequest("", into: .app("com.apple.Safari"), replacing: "hello"), to: field)
+        let answer = try await Self.send(InsertRequest("", into: .app("com.apple.Safari"), takeBack: .init(replacing: "hello")!), to: field)
 
         switch profile.access {
         case .none:

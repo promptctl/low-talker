@@ -46,39 +46,51 @@ public struct InsertRequest: Codable, Equatable, Sendable {
     /// dictation stays where it landed and the person's text returns where the words were.
     ///
     /// [LAW:types-are-the-program] Only a take-back restores, so text to restore cannot be asked
-    /// without the words it goes back in place of.
+    /// without the words it goes back in place of, and a take-back is proved by finding those words
+    /// before the caret (`Replacement`), so it names some: words found at any caret prove nothing.
     public struct TakeBack: Equatable, Sendable {
-        /// The text immediately before the caret that the commit takes the place of.
+        /// The text immediately before the caret that the commit takes the place of. Never empty.
         public let replacing: String
         /// The field's own text that goes in after `text`, as it was and never fitted. The person's
         /// words, so no line says it.
         public let restoring: String
+
+        /// Nil where `replacing` is empty, which no field could prove.
+        public init?(replacing: String, restoring: String = "") {
+            guard !replacing.isEmpty else { return nil }
+            (self.replacing, self.restoring) = (replacing, restoring)
+        }
     }
 
     public init(_ text: String, into destination: Destination) {
         (self.text, self.destination, self.takeBack) = (text, destination, nil)
     }
 
-    public init(_ text: String, into destination: Destination, replacing: String, restoring: String = "") {
-        (self.text, self.destination, self.takeBack) = (text, destination, TakeBack(replacing: replacing, restoring: restoring))
+    public init(_ text: String, into destination: Destination, takeBack: TakeBack) {
+        (self.text, self.destination, self.takeBack) = (text, destination, takeBack)
     }
 
     // A field at its default is left out of the JSON and an absent one reads as its default,
     // so an ordinary insert is the same bytes to an input method that knows a field as to one
     // that does not. Every field a later build adds keeps this rule, or the input methods
     // before it refuse every request it writes (`Wire.request(of:)`). A take-back is a request
-    // naming what it replaces, even nothing, and `restoring` is read only with it: on a dictation
-    // it is lost in the reading, which `Wire.request(of:)` refuses.
+    // naming what it replaces, and `restoring` is read only with it: on a dictation it is lost in
+    // the reading, which `Wire.request(of:)` refuses.
     private enum CodingKeys: CodingKey { case text, destination, replacing, restoring }
 
+    /// [LAW:parse-dont-validate] A take-back naming nothing is no request, never a dictation, which
+    /// would replace the selection.
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let (text, destination) = (try fields.decode(String.self, forKey: .text), try fields.decode(Destination.self, forKey: .destination))
-        if let replacing = try fields.decodeIfPresent(String.self, forKey: .replacing) {
-            self.init(text, into: destination, replacing: replacing, restoring: try fields.decodeIfPresent(String.self, forKey: .restoring) ?? "")
-        } else {
+        guard let replacing = try fields.decodeIfPresent(String.self, forKey: .replacing) else {
             self.init(text, into: destination)
+            return
         }
+        guard let takeBack = TakeBack(replacing: replacing, restoring: try fields.decodeIfPresent(String.self, forKey: .restoring) ?? "") else {
+            throw DecodingError.dataCorruptedError(forKey: .replacing, in: fields, debugDescription: "a take-back names no words to find before the caret")
+        }
+        self.init(text, into: destination, takeBack: takeBack)
     }
 
     public func encode(to encoder: any Encoder) throws {

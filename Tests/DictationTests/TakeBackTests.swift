@@ -52,20 +52,24 @@ import TestProbes
         #expect(landed.earlierWords == 1)
     }
 
-    /// An insert whose words the input method fitted to nothing still went in over the selection,
-    /// so a take-back of nothing before the caret puts the selection back.
-    @Test func aSelectionWordsLandingAsNothingWentInOverIsPutBack() async throws {
+    /// Words the input method fitted to nothing went in over the selection and left nothing before
+    /// the caret to find a take-back by, wherever the caret has gone since, so none is asked. Words
+    /// that land after them are found, and the selection goes back in their place.
+    @Test func wordsLandingAsNothingLeaveNothingToTakeBackBy() async throws {
+        let press = Speaker()
         let inputMethod = FakeInputMethod()
         inputMethod.typing("Good morning")
         inputMethod.selecting(7)
         inputMethod.landing { _ in "" }
-        let performed = try await Self.field(inputMethod, " hello")
         var landed = TakeBack()
-        landed.landed(performed[0], carrying: nil, then: Transcript(typed: " hello"), of: Speaker())
+        landed.landed(try await Self.field(inputMethod, " hello")[0], carrying: nil, then: Transcript(typed: " hello"), of: press)
+        #expect(landed.request == nil)
 
+        inputMethod.landing { $0 }
+        landed.landed(try await Self.field(inputMethod, " there")[0], carrying: nil, then: Transcript(typed: " there"), of: press)
         try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
 
-        #expect(inputMethod.takeBacks == [""])
+        #expect(inputMethod.takeBacks == [" there"])
         #expect(inputMethod.field == "Good morning")
     }
 

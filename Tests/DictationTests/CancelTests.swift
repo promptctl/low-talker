@@ -135,6 +135,26 @@ import TestProbes
         #expect(report.stillReplaced == 2)
     }
 
+    /// Words that landed as nothing over a selection leave nothing before the caret to say where
+    /// the selection goes back, so nothing is asked and nothing put back, and the report says the
+    /// selection is still gone.
+    @Test func aSelectionUnderWordsThatLandedAsNothingStaysReplaced() async throws {
+        let rig = try await Rig(hearing: Self.engine())
+        rig.inputMethod.typing("Good morning")
+        rig.inputMethod.selecting(7)
+        rig.inputMethod.landing { _ in "" }
+        Self.begin(rig)
+        try await Self.said([1, 2], in: rig) { rig.inputMethod.field == "Good " }
+
+        Self.cancel(rig)
+        let report = await rig.pressReport()
+
+        #expect(rig.inputMethod.field == "Good ")
+        #expect(rig.inputMethod.takeBacks.isEmpty)
+        #expect(report.outcome.cancelled?.restored == 0)
+        #expect(report.stillReplaced == 7)
+    }
+
     /// A press cancelled before anything landed asks the input method nothing.
     @Test func aPressCancelledBeforeAnythingLandedMakesNoRequest() async throws {
         let rig = try await Rig(hearing: Self.engine())

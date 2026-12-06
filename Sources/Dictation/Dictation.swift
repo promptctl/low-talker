@@ -1098,23 +1098,23 @@ public final class Dictation {
     /// this dictation's.
     private func cancel(_ heard: Heard) async throws(Failed) -> Report.Outcome {
         let own = heard.streaming.provenance
-        // [LAW:one-source-of-truth] What the take-back did, which the counts are read off: the
-        // request done, nothing when there was none to make, or the request and why it was not.
-        var done: TakeBack.Request?
-        var couldNot: (request: TakeBack.Request, cause: InsertFailure)?
+        // [LAW:one-source-of-truth] What the take-back did, which the counts are read off: none to
+        // make, or the request and why the input method did not carry it out, if it did not.
+        var tookBack: (request: TakeBack.Request, refused: InsertFailure?)?
         if let request = own.takeBack.request {
-            do throws(InsertFailure) { try await executor.takeBack(request); done = request } catch { couldNot = (request, error) }
+            do throws(InsertFailure) { try await executor.takeBack(request); tookBack = (request, nil) } catch { tookBack = (request, error) }
         }
+        let done: TakeBack.Request? = if case (let request, nil)? = tookBack { request } else { nil }
         // The engine's turn passes on only when the decode ends, so it is waited out, and what it
         // heard past the commits is counted as dropped.
         let dropped = words(past: heard.streaming, in: await heard.decode.value)
         let cancelled = Cancelled(
-            takenBack: done?.words ?? 0, restored: done?.restoring.count ?? 0,
+            takenBack: done?.words ?? 0, restored: done?.takeBack.restoring.count ?? 0,
             earlierWordsLanded: own.takeBack.earlierWords,
             forgotten: own.forgotten,
             standing: own.standingWords, discarded: dropped.isBlank ? 0 : dropped.words.count)
-        if let couldNot {
-            throw Failed(CancelLeftWords(left: couldNot.request.words, app: couldNot.request.into, cause: couldNot.cause, cancelled: cancelled))
+        if case let (request, cause?)? = tookBack {
+            throw Failed(CancelLeftWords(left: request.words, app: request.into, cause: cause, cancelled: cancelled))
         }
         return .cancelled(cancelled)
     }

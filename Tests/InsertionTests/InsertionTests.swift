@@ -39,18 +39,17 @@ import Testing
     }
 
     /// What a request takes the place of is the words a cancelled dictation put at the caret, so
-    /// it crosses exactly as they were, an emoji's two UTF-16 units included, and nothing crosses
-    /// as a take-back of nothing, never as a dictation.
-    @Test(arguments: ["", "hello there", "🫠 hello", "cafe\u{301}"])
+    /// it crosses exactly as they were, an emoji's two UTF-16 units included.
+    @Test(arguments: ["hello there", "🫠 hello", "cafe\u{301}"])
     func theTextARequestReplacesSurvivesTheCrossing(replacing: String) {
-        let request = InsertRequest("", into: .app("com.example.editor"), replacing: replacing)
+        let request = InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: replacing)!)
         #expect(Wire.request(of: Wire.request(request)) == request)
     }
 
     /// What a take-back restores is the field's own text, which goes back exactly as it was.
     @Test(arguments: ["", "morning", "🫠 hello", "cafe\u{301}", "two\nlines"])
     func theTextARequestRestoresSurvivesTheCrossing(restoring: String) {
-        let request = InsertRequest("earlier", into: .app("com.example.editor"), replacing: "earlier hello", restoring: restoring)
+        let request = InsertRequest("earlier", into: .app("com.example.editor"), takeBack: .init(replacing: "earlier hello", restoring: restoring)!)
         #expect(Wire.request(of: Wire.request(request)) == request)
     }
 
@@ -93,11 +92,20 @@ import Testing
         #expect(Wire.request(of: Data([Wire.requestMark]) + Data(json.utf8)) == nil)
     }
 
-    /// Text to restore goes back only in place of the words a take-back names, so a dictation
-    /// carrying some is no request, rather than one that types the person's own text again.
-    @Test func aDictationRestoringTextIsNotARequest() {
-        let json = #"{"text":"hi","destination":{"cursorInFront":{}},"restoring":"morning"}"#
+    /// A take-back is proved by the words it names before the caret, and text to restore goes back
+    /// only in their place: one naming none, which any caret would prove, or a dictation carrying
+    /// text to restore, is no request, rather than the person's own text typed wherever the caret is.
+    @Test(arguments: [
+        #"{"text":"","destination":{"cursorInFront":{}},"replacing":"","restoring":"morning"}"#,
+        #"{"text":"hi","destination":{"cursorInFront":{}},"restoring":"morning"}"#,
+    ])
+    func aTakeBackNothingProvesIsNotARequest(json: String) {
         #expect(Wire.request(of: Data([Wire.requestMark]) + Data(json.utf8)) == nil)
+    }
+
+    /// No take-back names nothing, so none can be asked that the input method cannot prove.
+    @Test func aTakeBackNamesWords() {
+        #expect(InsertRequest.TakeBack(replacing: "", restoring: "morning") == nil)
     }
 
     /// A field at its default is left out, so an ordinary insert is the same bytes to an input
@@ -106,7 +114,7 @@ import Testing
     @Test func aFieldAtItsDefaultIsLeftOutAndAnAbsentOneReadsAsItsDefault() throws {
         let written = try JSONSerialization.jsonObject(with: Wire.request(InsertRequest("hello", into: .cursorInFront)).dropFirst()) as? [String: Any]
         #expect(written.map { $0.keys.sorted() } == ["destination", "text"])
-        let takeBack = try JSONSerialization.jsonObject(with: Wire.request(InsertRequest("", into: .cursorInFront, replacing: "hello")).dropFirst()) as? [String: Any]
+        let takeBack = try JSONSerialization.jsonObject(with: Wire.request(InsertRequest("", into: .cursorInFront, takeBack: .init(replacing: "hello")!)).dropFirst()) as? [String: Any]
         #expect(takeBack.map { $0.keys.sorted() } == ["destination", "replacing", "text"])
         let before = Data([Wire.requestMark]) + Data(#"{"text":"hello","destination":{"cursorInFront":{}}}"#.utf8)
         #expect(Wire.request(of: before) == InsertRequest("hello", into: .cursorInFront))
@@ -117,7 +125,7 @@ import Testing
     /// only requests marked 0xFF, which this build never sends, so it refuses every request this
     /// build writes. Pinned to the byte, because that byte is what a build from then reads.
     @Test func anInputMethodFromBeforeRequestsWereReadWholeIsSentNothingItCouldMisread() {
-        #expect(Wire.request(InsertRequest("", into: .app(anEditor), replacing: "hello")).first != 0xFF)
+        #expect(Wire.request(InsertRequest("", into: .app(anEditor), takeBack: .init(replacing: "hello")!)).first != 0xFF)
         #expect(Wire.request(InsertRequest("hello", into: .cursorInFront)).first != 0xFF)
     }
 

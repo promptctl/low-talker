@@ -91,7 +91,7 @@ import Testing
 
     /// A take-back that leaves nothing leaves no run, so the words after it are fitted to the field.
     @Test func aTakeBackLeavingNothingLeavesNoRun() throws {
-        let takenBack = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), replacing: "hello"),
+        let takenBack = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "hello")!),
                                           against: Self.reading(before: "say hello"), after: Self.run(" hello", endingAt: 9)).get()
         #expect(takenBack.run == nil)
 
@@ -131,7 +131,7 @@ import Testing
 
     /// What a take-back leaves is fitted to the text on both sides of the words it names.
     @Test func whatATakeBackLeavesIsFittedBetweenTheTextEitherSide() throws {
-        let commit = try Commit.decide(InsertRequest("small.", into: .app("com.example.editor"), replacing: "big"),
+        let commit = try Commit.decide(InsertRequest("small.", into: .app("com.example.editor"), takeBack: .init(replacing: "big")!),
                                        against: Self.reading(before: "a big", after: " dog"), after: nil).get()
         #expect(commit == Commit(text: "small", replacementRange: NSRange(location: 2, length: 3),
                                  placement: .fitted(Commit.Fitted(replaced: "big", before: .field, rules: [.periodDropped])),
@@ -141,7 +141,7 @@ import Testing
     /// A take-back that restores the selection its words went in over leaves the field as it was
     /// before them: "Good morning" with "morning" selected took "hello", and a cancel puts it back.
     @Test func aTakeBackPutsBackTheTextItsWordsReplaced() throws {
-        let commit = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), replacing: "hello", restoring: "morning"),
+        let commit = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "hello", restoring: "morning")!),
                                        against: Self.reading(before: "Good hello"), after: nil).get()
         #expect(commit == Commit(text: "morning", replacementRange: NSRange(location: 5, length: 5),
                                  placement: .fitted(Commit.Fitted(replaced: "hello", before: .field, rules: [])),
@@ -151,7 +151,7 @@ import Testing
     /// Earlier dictation the take-back leaves stays where it landed, fitted to what now follows it,
     /// and the restored text comes after it, where the press's words were.
     @Test func earlierDictationStaysAheadOfTheRestoredText() throws {
-        let commit = try Commit.decide(InsertRequest("old words", into: .app("com.example.editor"), replacing: "old words hello", restoring: "morning"),
+        let commit = try Commit.decide(InsertRequest("old words", into: .app("com.example.editor"), takeBack: .init(replacing: "old words hello", restoring: "morning")!),
                                        against: Self.reading(before: "Good old words hello"), after: nil).get()
         #expect(commit.text == "old words morning")
         #expect(commit.replacementRange == NSRange(location: 5, length: 15))
@@ -160,7 +160,7 @@ import Testing
     /// The restored text is the person's own and goes back as it was: no capital at a sentence's
     /// start, no period dropped before text that continues it, no space put around it.
     @Test func theRestoredTextIsNeverFitted() throws {
-        let commit = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), replacing: "Sure", restoring: "well then."),
+        let commit = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "Sure", restoring: "well then.")!),
                                        against: Self.reading(before: "Hi. Sure", after: "and more"), after: nil).get()
         #expect(commit.text == "well then.")
     }
@@ -168,7 +168,7 @@ import Testing
     /// A take-back from a field that could not be read, or whose caret is a selection, is not
     /// committed, and says why.
     @Test func aTakeBackThatCannotBeProvedIsNotCommitted() {
-        let request = InsertRequest("", into: .app("com.example.editor"), replacing: "hello")
+        let request = InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "hello")!)
         #expect(Commit.decide(request, against: .unreadable(.selectionNotFound), after: nil) == .failure(.unreadable(.selectionNotFound)))
         #expect(Commit.decide(request, against: Self.reading(before: "say ", selected: "hello"), after: nil)
             == .failure(.unfound(.textIsSelected(length: 5))))
@@ -178,7 +178,7 @@ import Testing
     /// A take-back is proved against what the field reads, never the run: where the run ends, a
     /// field reading blanks there has no words to take back.
     @Test func aTakeBackWhereTheRunEndsIsProvedAgainstTheField() {
-        let request = InsertRequest("", into: .app("com.example.editor"), replacing: "Hello")
+        let request = InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "Hello")!)
         #expect(Commit.decide(request, against: Self.reading(before: "Dear Sam." + Self.blanks(6)), after: Self.hello) == .failure(.unfound(.differs)))
     }
 

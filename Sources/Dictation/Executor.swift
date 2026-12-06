@@ -110,9 +110,8 @@ public struct Executor {
         let started = clock.now
         // What stays is counted as the input method answered it landed: the earlier dictation
         // fitted again where it now sits, then the restored text as it was.
-        let left = try await inserter.insert(InsertRequest(request.leaving, into: .app(request.into.rawValue), replacing: request.replacing,
-                                                           restoring: request.restoring)).text.utf16.count
-        let restored = request.restoring.utf16.count
-        log.info("took back \(request.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(request.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
+        let left = try await inserter.insert(request.insert).text.utf16.count
+        let restored = request.takeBack.restoring.utf16.count
+        log.info("took back \(request.takeBack.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(request.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
     }
 }
