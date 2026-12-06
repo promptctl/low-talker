@@ -213,7 +213,7 @@ public nonisolated struct Placed: Sendable, CustomStringConvertible {
         case let .notYetTaken(_, _, seen): "\(seen), still committing when time ran out"
         case let .answered(_, seen): seen
         }
-        return "insert \(insert) of \(counted(request.text.count + request.restoring.count, "character", "characters")) into \(request.destination): \(answer), \(context)"
+        return "insert \(insert) of \(counted(request.text.count + (request.takeBack?.restoring.count ?? 0), "character", "characters")) into \(request.destination): \(answer), \(context)"
     }
 }
 

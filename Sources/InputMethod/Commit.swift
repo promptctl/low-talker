@@ -115,16 +115,6 @@ public nonisolated struct Commit: Equatable, Sendable {
         }
     }
 
-    /// What a request asks for: words at the selection, or words in place of the ones it names.
-    /// [LAW:parse-dont-validate] `InsertRequest` carries a take-back as a nonempty `replacing`, and
-    /// this is the one place that is asked.
-    private enum Act {
-        case dictation
-        case takingBack(String)
-
-        init(_ request: InsertRequest) { self = request.replacing.isEmpty ? .dictation : .takingBack(request.replacing) }
-    }
-
     /// Where a commit's words go in a field that was read: the text either side, where they start
     /// and the range the client is sent, and where the text before came from.
     private struct Place {
@@ -133,6 +123,8 @@ public nonisolated struct Commit: Equatable, Sendable {
         let location: Int
         let range: NSRange
         let replaced: String
+        /// The field's own text that goes back after the words: a take-back's, none for a dictation.
+        let restoring: String
         let source: Before
         /// The run's words these continue, or none.
         let continuing: String
@@ -145,28 +137,25 @@ public nonisolated struct Commit: Equatable, Sendable {
     /// cannot be read takes a dictation as the engine wrote it, and refuses a take-back.
     ///
     /// [LAW:dataflow-not-control-flow] Both are the same commit over a different place: the
-    /// client's own selection, or the words to take back standing as one. Either way the field's
-    /// own text the request restores follows the dictation as it was, which is nothing for an
-    /// ordinary insert.
+    /// client's own selection, or the words to take back standing as one.
     static func decide(_ request: InsertRequest, against reading: FieldReading, after run: Run?) -> Result<Commit, Untaken> {
-        switch (Act(request), reading) {
-        case (.dictation, .unreadable(let reason)):
-            .success(Commit(text: request.text + request.restoring, replacementRange: NSRange(location: NSNotFound, length: 0),
-                            placement: .unfitted(reason), run: nil))
-        case (.takingBack, .unreadable(let reason)):
+        switch (request.takeBack, reading) {
+        case (nil, .unreadable(let reason)):
+            .success(Commit(text: request.text, replacementRange: NSRange(location: NSNotFound, length: 0), placement: .unfitted(reason), run: nil))
+        case (_?, .unreadable(let reason)):
             .failure(.unreadable(reason))
-        case (.dictation, .readable(let context)):
-            .success(fitted(request, at: dictating(at: context, after: run)))
-        case (.takingBack(let words), .readable(let context)):
-            takingBack(words, from: context).map { fitted(request, at: $0) }
+        case (nil, .readable(let context)):
+            .success(fitted(request.text, at: dictating(at: context, after: run)))
+        case (let takeBack?, .readable(let context)):
+            takingBack(takeBack, from: context).map { fitted(request.text, at: $0) }
         }
     }
 
-    /// The dictation fitted between the text before `place` and what follows it, the restored text
-    /// first, which goes in after the dictation as it was: the person's own, never fitted.
-    private static func fitted(_ request: InsertRequest, at place: Place) -> Commit {
-        let fitting = Fitting.fit(request.text, between: place.before, and: request.restoring + place.after)
-        let text = fitting.text + request.restoring
+    /// `transcript` fitted between the text before `place` and what follows it, the restored text
+    /// first, which goes in after it as it was.
+    private static func fitted(_ transcript: String, at place: Place) -> Commit {
+        let fitting = Fitting.fit(transcript, between: place.before, and: place.restoring + place.after)
+        let text = fitting.text + place.restoring
         return Commit(text: text, replacementRange: place.range,
                       placement: .fitted(Fitted(replaced: place.replaced, before: place.source, rules: fitting.rules)),
                       run: Run(place.continuing + text, endingAt: place.location + text.utf16.count))
@@ -182,7 +171,7 @@ public nonisolated struct Commit: Equatable, Sendable {
     private static func dictating(at context: DocumentContext, after run: Run?) -> Place {
         let standing = standing(run, at: context)
         return Place(before: standing.before, after: context.after, location: context.selection.location,
-                     range: NSRange(location: NSNotFound, length: 0), replaced: context.selected, source: standing.source,
+                     range: NSRange(location: NSNotFound, length: 0), replaced: context.selected, restoring: "", source: standing.source,
                      continuing: standing.continuing)
     }
 
@@ -203,10 +192,10 @@ public nonisolated struct Commit: Equatable, Sendable {
     /// A take-back's place: the words it names, standing as the selection. Proved against the field
     /// alone, never a run: iTerm2 turns a replacement range into one delete per character, so only
     /// words the field says are there may be taken back.
-    private static func takingBack(_ words: String, from context: DocumentContext) -> Result<Place, Untaken> {
-        Replacement.range(of: words, caret: context.selection, before: context.before).mapError(Untaken.unfound).map { range in
+    private static func takingBack(_ takeBack: InsertRequest.TakeBack, from context: DocumentContext) -> Result<Place, Untaken> {
+        Replacement.range(of: takeBack.replacing, caret: context.selection, before: context.before).mapError(Untaken.unfound).map { range in
             Place(before: context.before.droppingLast(units: range.length), after: context.after, location: range.location, range: range,
-                  replaced: words, source: .field, continuing: "")
+                  replaced: takeBack.replacing, restoring: takeBack.restoring, source: .field, continuing: "")
         }
     }
 }

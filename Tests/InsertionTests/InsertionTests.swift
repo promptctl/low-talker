@@ -39,7 +39,8 @@ import Testing
     }
 
     /// What a request takes the place of is the words a cancelled dictation put at the caret, so
-    /// it crosses exactly as they were, an emoji's two UTF-16 units included.
+    /// it crosses exactly as they were, an emoji's two UTF-16 units included, and nothing crosses
+    /// as a take-back of nothing, never as a dictation.
     @Test(arguments: ["", "hello there", "🫠 hello", "cafe\u{301}"])
     func theTextARequestReplacesSurvivesTheCrossing(replacing: String) {
         let request = InsertRequest("", into: .app("com.example.editor"), replacing: replacing)
@@ -92,12 +93,21 @@ import Testing
         #expect(Wire.request(of: Data([Wire.requestMark]) + Data(json.utf8)) == nil)
     }
 
+    /// Text to restore goes back only in place of the words a take-back names, so a dictation
+    /// carrying some is no request, rather than one that types the person's own text again.
+    @Test func aDictationRestoringTextIsNotARequest() {
+        let json = #"{"text":"hi","destination":{"cursorInFront":{}},"restoring":"morning"}"#
+        #expect(Wire.request(of: Data([Wire.requestMark]) + Data(json.utf8)) == nil)
+    }
+
     /// A field at its default is left out, so an ordinary insert is the same bytes to an input
     /// method from before a field as to one that knows it, and a request from before a field
     /// reads as its default. Pinned to the bytes, because those are what another build reads.
     @Test func aFieldAtItsDefaultIsLeftOutAndAnAbsentOneReadsAsItsDefault() throws {
         let written = try JSONSerialization.jsonObject(with: Wire.request(InsertRequest("hello", into: .cursorInFront)).dropFirst()) as? [String: Any]
         #expect(written.map { $0.keys.sorted() } == ["destination", "text"])
+        let takeBack = try JSONSerialization.jsonObject(with: Wire.request(InsertRequest("", into: .cursorInFront, replacing: "hello")).dropFirst()) as? [String: Any]
+        #expect(takeBack.map { $0.keys.sorted() } == ["destination", "replacing", "text"])
         let before = Data([Wire.requestMark]) + Data(#"{"text":"hello","destination":{"cursorInFront":{}}}"#.utf8)
         #expect(Wire.request(of: before) == InsertRequest("hello", into: .cursorInFront))
     }
@@ -219,6 +229,11 @@ private let aLaterRefusal = Data(#"{"refused":{"_0":"aReasonFromALaterBuild"}}"#
 /// what the far end said, and no case here is about which app that was.
 private let anEditor = "com.example.editor"
 
+/// What a hosted double answers: `request`'s text landed as sent, in place of nothing.
+private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
+    .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+}
+
 /// The channel, end to end, against a port standing in for the input method, with the suite
 /// on both ends: this process sends, and this process is the one both requirements name.
 ///
@@ -234,7 +249,7 @@ private let anEditor = "com.example.editor"
         let seen = Seen()
         let port = try hostInsertion(name: name) { request in
             seen.record(request)
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         let answer = try await inserter(name).insert("hello there", into: .cursorInFront)
@@ -250,7 +265,7 @@ private let anEditor = "com.example.editor"
         let seen = Seen()
         let port = try hostInsertion(name: name) { request in
             seen.record(request)
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         _ = try await inserter(name).insert("hello", into: .app(anEditor))
@@ -268,7 +283,7 @@ private let anEditor = "com.example.editor"
             portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name),
             told: { Issue.record("the port was told \($0)") }
         ) { request in
-            Optional(request.text).map { InsertionAnswer.inserted(characters: $0.count, into: anEditor, landed: $0, replaced: "") } ?? .refused(.noTextFieldHasFocus)
+            landedAsSent(request)
         }
 
         #expect(try await inserter(name).insert("hello", into: .cursorInFront) == Inserted(text: "hello", into: anEditor, replaced: ""))
@@ -280,7 +295,7 @@ private let anEditor = "com.example.editor"
     /// count, rather than be turned away on either end.
     @Test func emptyTextCrossesAsARequest() async throws {
         let name = aPortNobodyElseUses()
-        let port = try hostInsertion(name: name) { .inserted(characters: $0.text.count, into: anEditor, landed: $0.text, replaced: "") }
+        let port = try hostInsertion(name: name) { landedAsSent($0) }
 
         #expect(try await inserter(name).insert("", into: .cursorInFront) == Inserted(text: "", into: anEditor, replaced: ""))
         withExtendedLifetime(port) {}
@@ -290,7 +305,7 @@ private let anEditor = "com.example.editor"
     /// to it and take the same message again rather than lose it.
     @Test func aLongRequestCrossesWhole() async throws {
         let name = aPortNobodyElseUses()
-        let port = try hostInsertion(name: name) { .inserted(characters: $0.text.count, into: anEditor, landed: $0.text, replaced: "") }
+        let port = try hostInsertion(name: name) { landedAsSent($0) }
 
         let long = String(repeating: "dictated words ", count: 10_000)
         #expect(try await inserter(name).insert(long, into: .cursorInFront) == Inserted(text: long, into: anEditor, replaced: ""))
@@ -321,7 +336,7 @@ private let anEditor = "com.example.editor"
     /// instead of waiting out its timeout. [LAW:no-silent-failure]
     @Test func bytesThatAreNotARequestAreRefusedByName() async throws {
         let name = aPortNobodyElseUses()
-        let port = try hostInsertion(name: name) { .inserted(characters: $0.text.count, into: anEditor, landed: $0.text, replaced: "") }
+        let port = try hostInsertion(name: name) { landedAsSent($0) }
 
         // Sent by hand, because no `Inserter` can put bytes that are not a request onto the wire,
         // and on a thread of its own for the reason the suite doc gives.
@@ -334,7 +349,7 @@ private let anEditor = "com.example.editor"
     /// goes on answering with its own closure.
     @Test func aSecondPortOnOneNameIsRefused() async throws {
         let name = aPortNobodyElseUses()
-        let first = try hostInsertion(name: name) { .inserted(characters: $0.text.count, into: anEditor, landed: $0.text, replaced: "") }
+        let first = try hostInsertion(name: name) { landedAsSent($0) }
 
         #expect {
             _ = try hostInsertion(name: name) { _ in .refused(.noTextFieldHasFocus) }
@@ -361,7 +376,7 @@ private let anEditor = "com.example.editor"
         let us = try OwnProcess.identity()
         let port = try InsertionPort(portName: name, senders: us, build: aBuild, queue: DispatchQueue(label: name), told: told.record) { request in
             seen.record(request)
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         let printed = try await Probe.send("type this", to: name, answeredBy: us)
@@ -385,7 +400,7 @@ private let anEditor = "com.example.editor"
             portName: name, senders: probe.identity, build: aBuild, queue: DispatchQueue(label: name), told: { Issue.record("told \($0)") }
         ) { request in
             seen.record(request)
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         let printed = try await Probe.send("type this", to: name, answeredBy: try OwnProcess.identity(), from: probe.url)
@@ -403,7 +418,7 @@ private let anEditor = "com.example.editor"
         defer { try? FileManager.default.removeItem(at: probe.url) }
         let required = PeerIdentity.signed(identifier: "ai.promptctl.low-talker.test.app", certificate: probe.certificate)
         let port = try InsertionPort(portName: name, senders: required, build: aBuild, queue: DispatchQueue(label: name), told: told.record) {
-            .inserted(characters: $0.text.count, into: anEditor, landed: $0.text, replaced: "")
+            landedAsSent($0)
         }
 
         let printed = try await Probe.send("type this", to: name, answeredBy: try OwnProcess.identity(), from: probe.url)
@@ -422,7 +437,7 @@ private let anEditor = "com.example.editor"
         let seen = Seen()
         let port = try hostInsertion(name: name) { request in
             seen.record(request)
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         let us = try OwnProcess.identity()
@@ -444,7 +459,7 @@ private let anEditor = "com.example.editor"
         let seen = Seen()
         let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: said, queue: DispatchQueue(label: name), told: { _ in }) { request in
             seen.record(request)
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         #expect(try await inserter(name).insert("hello", into: .cursorInFront) == Inserted(text: "hello", into: anEditor, replaced: ""))
@@ -568,7 +583,7 @@ private let anEditor = "com.example.editor"
         // port then drains and answers what was queued, to nobody.
         defer { held.resume() }
         let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: held, told: { _ in }) {
-            .inserted(characters: $0.text.count, into: anEditor, landed: $0.text, replaced: "")
+            landedAsSent($0)
         }
 
         let budget = Duration.milliseconds(200)
@@ -630,7 +645,7 @@ private let anEditor = "com.example.editor"
         defer { done.signal() }
         let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name), told: { _ in }) { request in
             done.wait()
-            return .inserted(characters: request.text.count, into: anEditor, landed: request.text, replaced: "")
+            return landedAsSent(request)
         }
 
         // Quartered, because the four phases of an insert share the caller's budget and the

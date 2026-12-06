@@ -106,13 +106,14 @@ public final class Dictation {
 
         /// A press the microphone opened for: what it showed while the key was down, the passes
         /// the engine failed to read once its decode was over, none when it read every one, and
-        /// what the microphone delivered for it, and how many characters of the field's own its
-        /// inserts took the place of, however it ended, a cancel that put them back included.
+        /// what the microphone delivered for it.
         public struct Opened: Sendable {
             public let duringPress: DuringPress
             public let unread: Partial.Unread?
             public let capture: CapturedAudio.Reading
-            public let replaced: Int
+            /// How many characters of the field's own its inserts took the place of, however it
+            /// ended, a cancel that put them back included: what `stillReplaced` is read from.
+            let replaced: Int
         }
 
         /// How many characters of the field's own the press's inserts took the place of that are
@@ -548,7 +549,7 @@ public final class Dictation {
 
         var opened: Report.Opened {
             Report.Opened(duringPress: duringPress, unread: streaming.unread, capture: capture,
-                          replaced: streaming.landed.performed.compactMap(\.replaced).map(\.count).reduce(0, +))
+                          replaced: streaming.landed.performed.compactMap(\.replaced).joined().count)
         }
     }
 
@@ -1084,8 +1085,8 @@ public final class Dictation {
     ///
     /// What it put at the cursor is taken back by one request through the executor, never through
     /// `place`, which would carry held words into it: the request replaces the stretch from its
-    /// first word to the caret with the earlier dictation inside it, then the field's own text
-    /// those inserts took the place of, a selection the press went in over (`TakeBack`). What no cursor
+    /// first word to the caret with the earlier dictation inside it, and puts back what those
+    /// inserts went in over (`TakeBack`). What no cursor
     /// took of its own words the hold let go at the throw (`threwAway`), held or dismissed, since
     /// a cancel discards what is not in the field, and the report counts it. What was said past
     /// the commits is dropped, as for a chord that was a typed key's modifier. Words an insert
@@ -1097,20 +1098,23 @@ public final class Dictation {
     /// this dictation's.
     private func cancel(_ heard: Heard) async throws(Failed) -> Report.Outcome {
         let own = heard.streaming.provenance
-        var couldNot: (app: BundleID, cause: InsertFailure)?
-        if let last = heard.streaming.landed.performed.last {
-            do throws(InsertFailure) { try await executor.takeBack(own.takeBack, from: last) } catch { couldNot = (last.into, error) }
+        // [LAW:one-source-of-truth] What the take-back did, which the counts are read off: the
+        // request done, nothing when there was none to make, or the request and why it was not.
+        var done: TakeBack.Request?
+        var couldNot: (request: TakeBack.Request, cause: InsertFailure)?
+        if let request = own.takeBack.request {
+            do throws(InsertFailure) { try await executor.takeBack(request); done = request } catch { couldNot = (request, error) }
         }
         // The engine's turn passes on only when the decode ends, so it is waited out, and what it
         // heard past the commits is counted as dropped.
         let dropped = words(past: heard.streaming, in: await heard.decode.value)
         let cancelled = Cancelled(
-            takenBack: couldNot == nil ? own.takeBack.words : 0, restored: couldNot == nil ? own.takeBack.restoring.count : 0,
+            takenBack: done?.words ?? 0, restored: done?.restoring.count ?? 0,
             earlierWordsLanded: own.takeBack.earlierWords,
             forgotten: own.forgotten,
             standing: own.standingWords, discarded: dropped.isBlank ? 0 : dropped.words.count)
         if let couldNot {
-            throw Failed(CancelLeftWords(left: own.takeBack.words, app: couldNot.app, cause: couldNot.cause, cancelled: cancelled))
+            throw Failed(CancelLeftWords(left: couldNot.request.words, app: couldNot.request.into, cause: couldNot.cause, cancelled: cancelled))
         }
         return .cancelled(cancelled)
     }

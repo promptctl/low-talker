@@ -31,50 +31,62 @@ public enum Destination: Codable, Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// An insert as the input method is asked it: the words, where they may go, what they replace,
-/// and the field's own text that comes back after them.
+/// An insert as the input method is asked it: the words, where they may go, and what they replace.
 public struct InsertRequest: Codable, Equatable, Sendable {
     /// Dictation, which the input method fits to the text around it.
     public let text: String
     public let destination: Destination
-    /// The text immediately before the caret that this commit takes the place of: empty for
-    /// every ordinary insert, and what a cancelled dictation's inserts put there when it takes
-    /// its own words back, with `text` the earlier dictation among them.
-    /// [LAW:dataflow-not-control-flow] One request whose value says what it replaces, nothing
-    /// for an insert, rather than a second kind of request.
-    public let replacing: String
-    /// The field's own text that goes in after `text`, as it was and never fitted: empty for every
-    /// ordinary insert, and what a cancelled dictation's inserts took the place of when it takes
-    /// its own words back. The person's words, so no line says it.
-    public let restoring: String
+    /// Nil for a dictation, which goes in at the selection.
+    /// [LAW:dataflow-not-control-flow] One request whose value says what it replaces, rather than a
+    /// second kind of request.
+    public let takeBack: TakeBack?
 
-    public init(_ text: String, into destination: Destination, replacing: String = "", restoring: String = "") {
-        self.text = text
-        self.destination = destination
-        self.replacing = replacing
-        self.restoring = restoring
+    /// A cancelled dictation taking its own words back: `text`, the earlier dictation among them,
+    /// goes in place of them, then the field's own text they took the place of, so the earlier
+    /// dictation stays where it landed and the person's text returns where the words were.
+    ///
+    /// [LAW:types-are-the-program] Only a take-back restores, so text to restore cannot be asked
+    /// without the words it goes back in place of.
+    public struct TakeBack: Equatable, Sendable {
+        /// The text immediately before the caret that the commit takes the place of.
+        public let replacing: String
+        /// The field's own text that goes in after `text`, as it was and never fitted. The person's
+        /// words, so no line says it.
+        public let restoring: String
+    }
+
+    public init(_ text: String, into destination: Destination) {
+        (self.text, self.destination, self.takeBack) = (text, destination, nil)
+    }
+
+    public init(_ text: String, into destination: Destination, replacing: String, restoring: String = "") {
+        (self.text, self.destination, self.takeBack) = (text, destination, TakeBack(replacing: replacing, restoring: restoring))
     }
 
     // A field at its default is left out of the JSON and an absent one reads as its default,
     // so an ordinary insert is the same bytes to an input method that knows a field as to one
     // that does not. Every field a later build adds keeps this rule, or the input methods
-    // before it refuse every request it writes (`Wire.request(of:)`).
+    // before it refuse every request it writes (`Wire.request(of:)`). A take-back is a request
+    // naming what it replaces, even nothing, and `restoring` is read only with it: on a dictation
+    // it is lost in the reading, which `Wire.request(of:)` refuses.
     private enum CodingKeys: CodingKey { case text, destination, replacing, restoring }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            try fields.decode(String.self, forKey: .text), into: try fields.decode(Destination.self, forKey: .destination),
-            replacing: try fields.decodeIfPresent(String.self, forKey: .replacing) ?? "",
-            restoring: try fields.decodeIfPresent(String.self, forKey: .restoring) ?? "")
+        let (text, destination) = (try fields.decode(String.self, forKey: .text), try fields.decode(Destination.self, forKey: .destination))
+        if let replacing = try fields.decodeIfPresent(String.self, forKey: .replacing) {
+            self.init(text, into: destination, replacing: replacing, restoring: try fields.decodeIfPresent(String.self, forKey: .restoring) ?? "")
+        } else {
+            self.init(text, into: destination)
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
         try fields.encode(text, forKey: .text)
         try fields.encode(destination, forKey: .destination)
-        try fields.encodeIfPresent(replacing.isEmpty ? nil : replacing, forKey: .replacing)
-        try fields.encodeIfPresent(restoring.isEmpty ? nil : restoring, forKey: .restoring)
+        try fields.encodeIfPresent(takeBack?.replacing, forKey: .replacing)
+        try fields.encodeIfPresent(takeBack.flatMap { $0.restoring.isEmpty ? nil : $0.restoring }, forKey: .restoring)
     }
 }
 
@@ -108,9 +120,10 @@ public enum InsertionAnswer: Codable, Equatable, Sendable {
     /// recovers, so this is never a refusal and must never be retried.
     case notYetTaken(characters: Int, into: String)
 
-    /// alpha.12 sent `replaced` as a count. The text goes under another key, so an app or an input
-    /// method of that build reads the other's answer as one whose field said nothing, rather than
-    /// failing to read it at all.
+    /// The keys `inserted` crosses under: Swift's synthesized `Codable` reads a case's keys from the
+    /// enum named for it (SE-0295), so nothing calls this. alpha.12 sent `replaced` as a count. The
+    /// text goes under another key, so an app or an input method of that build reads the other's
+    /// answer as one whose field said nothing, rather than failing to read it at all.
     private enum InsertedCodingKeys: String, CodingKey {
         case characters, into, landed
         case replaced = "replacedText"

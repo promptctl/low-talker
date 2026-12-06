@@ -45,11 +45,28 @@ import TestProbes
         landed.landed(performed[1], carrying: Self.carried((" first", earlier), (" again", press)), then: Transcript(typed: " there"), of: press)
         inputMethod.landing { $0 + "." }
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[1])
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
 
         #expect(inputMethod.field == " first.")
-        #expect(landed.words == 3)
+        #expect(landed.request?.words == 3)
         #expect(landed.earlierWords == 1)
+    }
+
+    /// An insert whose words the input method fitted to nothing still went in over the selection,
+    /// so a take-back of nothing before the caret puts the selection back.
+    @Test func aSelectionWordsLandingAsNothingWentInOverIsPutBack() async throws {
+        let inputMethod = FakeInputMethod()
+        inputMethod.typing("Good morning")
+        inputMethod.selecting(7)
+        inputMethod.landing { _ in "" }
+        let performed = try await Self.field(inputMethod, " hello")
+        var landed = TakeBack()
+        landed.landed(performed[0], carrying: nil, then: Transcript(typed: " hello"), of: Speaker())
+
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
+
+        #expect(inputMethod.takeBacks == [""])
+        #expect(inputMethod.field == "Good morning")
     }
 
     /// What the press's insert took the place of goes back after the earlier dictation it carried,
@@ -68,7 +85,7 @@ import TestProbes
         let since = Date.now
 
         try await Executor(insertingThrough: inputMethod, clock: .system, log: Logger(subsystem: "lowtalker", category: "take-back-restoring"))
-            .takeBack(landed, from: performed[0])
+            .takeBack(try #require(landed.request))
 
         #expect(inputMethod.field == "Good old words morning")
         let lines = try await loggedLines(category: "take-back-restoring", since: since)
@@ -89,7 +106,7 @@ import TestProbes
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: press)
         landed.landed(performed[1], carrying: nil, then: Transcript(typed: " hello"), of: press)
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[1])
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
 
         #expect(inputMethod.field == "Good old words")
     }
@@ -104,7 +121,7 @@ import TestProbes
         var landed = TakeBack()
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(typed: " hello"), of: press)
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[0])
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
 
         #expect(inputMethod.takeBacks == ["old words hello"])
         #expect(inputMethod.field == "old words")
@@ -121,7 +138,7 @@ import TestProbes
         var landed = TakeBack()
         landed.landed(performed[0], carrying: nil, then: Transcript(typed: " hello there"), of: press)
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[0])
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
 
         #expect(inputMethod.takeBacks == [" Hello There"])
         #expect(inputMethod.field == "")
@@ -131,29 +148,27 @@ import TestProbes
     @Test func aStretchTheFieldNoLongerHoldsIsRefused() async throws {
         let press = Speaker()
         let inputMethod = FakeInputMethod()
-        let performed = try await Self.field(inputMethod, " hello", " first", " typed", " there")
+        _ = try await Self.field(inputMethod, " hello", " first", " typed", " there")
         var landed = TakeBack()
         landed.landed(Self.performed(" hello"), carrying: nil, then: Transcript(typed: " hello"), of: press)
         landed.landed(Self.performed(" first there"), carrying: Self.carried((" first", nil)), then: Transcript(typed: " there"), of: press)
+        let request = try #require(landed.request)
 
         await #expect(throws: InsertFailure.refused(.wordsCannotBeTakenBack)) {
-            try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[3])
+            try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(request)
         }
         #expect(inputMethod.field == " hello first typed there")
     }
 
     /// An insert that landed only earlier dictation put none of the press's words in the field,
-    /// so there is nothing to take back and nothing is asked.
-    @Test func onlyEarlierDictationLandedAsksNothing() async throws {
+    /// so there is nothing to take back.
+    @Test func onlyEarlierDictationLandedCallsForNoTakeBack() async throws {
         let inputMethod = FakeInputMethod()
         let performed = try await Self.field(inputMethod, "old words")
         var landed = TakeBack()
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: Speaker())
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[0])
-
-        #expect(inputMethod.asked == 1)
-        #expect(inputMethod.field == "old words")
+        #expect(landed.request == nil)
         #expect(landed.earlierWords == 2)
     }
 }

@@ -99,24 +99,20 @@ public struct Executor {
         return done
     }
 
-    /// Takes back what a cancelled dictation's own inserts put at the cursor, from the app the
-    /// latest of them went to: the stretch from its first word to the caret is replaced by the
-    /// earlier dictation inside it, then the field's own text those inserts took the place of.
+    /// Takes back what a cancelled dictation's own inserts put at the cursor, as `request` says.
     /// The input method reads the field before it changes it, and refuses, changing nothing,
-    /// when that stretch is not there.
+    /// when the stretch it names is not there.
     ///
-    /// Not an insert of words, so not `insert`: nothing is carried ahead of it, and a press none
-    /// of whose own words landed is not asked at all, since replacing nothing is not a request.
-    /// Throws as `insert` does, and a failure that may have landed is not retried: a second
-    /// take-back could remove words that are not this dictation's. [LAW:no-silent-failure]
-    func takeBack(_ landed: TakeBack, from last: Performed) async throws(InsertFailure) {
-        guard !landed.replacing.isEmpty else { return }
+    /// Not an insert of words, so not `insert`: nothing is carried ahead of it. Throws as `insert`
+    /// does, and a failure that may have landed is not retried: a second take-back could remove
+    /// words that are not this dictation's. [LAW:no-silent-failure]
+    func takeBack(_ request: TakeBack.Request) async throws(InsertFailure) {
         let started = clock.now
         // What stays is counted as the input method answered it landed: the earlier dictation
         // fitted again where it now sits, then the restored text as it was.
-        let left = try await inserter.insert(InsertRequest(landed.leaving, into: .app(last.into.rawValue), replacing: landed.replacing,
-                                                           restoring: landed.restoring)).text.utf16.count
-        let restored = landed.restoring.utf16.count
-        log.info("took back \(landed.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(last.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
+        let left = try await inserter.insert(InsertRequest(request.leaving, into: .app(request.into.rawValue), replacing: request.replacing,
+                                                           restoring: request.restoring)).text.utf16.count
+        let restored = request.restoring.utf16.count
+        log.info("took back \(request.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(request.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
     }
 }

@@ -52,7 +52,7 @@ public final class FakeInputMethod: Inserter, Sendable {
     /// The document the inserts went into, as it stands: what a cancel is read against.
     public var field: String { state.withLock { $0.field } }
     /// The texts every request to take words back named, held, answered or refused.
-    public var takeBacks: [String] { state.withLock { $0.requests.map(\.replacing).filter { !$0.isEmpty } } }
+    public var takeBacks: [String] { state.withLock { $0.requests.compactMap(\.takeBack?.replacing) } }
     /// How many inserts it was asked for, answered or refused.
     public var asked: Int { state.withLock { $0.requests.count } }
     /// How many inserts are held at the gate now.
@@ -119,17 +119,21 @@ public final class FakeInputMethod: Inserter, Sendable {
     /// One commit, as the input method makes it: words bound to another app are refused, a
     /// dictation replaces the selection, and the text a take-back replaces is found before the
     /// caret by the input method's own rule, over the document read as a client with its selection
-    /// at the end. Either is replaced by the request's text as the field lands it, then the text it
-    /// restores as it was, and the answer says what it replaced. [LAW:one-source-of-truth]
+    /// at the end. Either is replaced by the request's text as the field lands it, then the text a
+    /// take-back restores, and the answer says what it replaced. [LAW:one-source-of-truth]
+    /// `CommitContract` holds this to the input method's own commit.
     private static func commit(_ request: InsertRequest, in state: inout State) -> Result<Inserted, InsertFailure> {
         guard request.destination.admits(state.into) else { return .failure(.refused(.dictationIsInAnotherApp)) }
         let field = Array(state.field.utf16)
         let selection = NSRange(location: field.count - state.selected, length: state.selected)
-        let found: Result<NSRange, Replacement.Unfound> = request.replacing.isEmpty
-            ? .success(selection)
-            : Replacement.range(of: request.replacing, caret: selection, before: String(decoding: field[..<selection.location], as: UTF16.self))
+        let (found, restoring): (Result<NSRange, Replacement.Unfound>, String) = switch request.takeBack {
+        case nil: (.success(selection), "")
+        case let takeBack?:
+            (Replacement.range(of: takeBack.replacing, caret: selection, before: String(decoding: field[..<selection.location], as: UTF16.self)),
+             takeBack.restoring)
+        }
         guard case .success(let range) = found else { return .failure(.refused(.wordsCannotBeTakenBack)) }
-        let landed = state.landing(request.text) + request.restoring
+        let landed = state.landing(request.text) + restoring
         let replaced = String(decoding: field[range.location..<NSMaxRange(range)], as: UTF16.self)
         state.field = String(decoding: field[..<range.location], as: UTF16.self) + landed + String(decoding: field[NSMaxRange(range)...], as: UTF16.self)
         state.selected = 0

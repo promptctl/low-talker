@@ -22,6 +22,8 @@ import Testing
         ("Say old words hello", InsertRequest("old words", into: .app(into), replacing: "old words hello")),
         ("say goodbye", InsertRequest("", into: .app(into), replacing: "hello")),
         ("hi", InsertRequest("", into: .app(into), replacing: "hello there")),
+        ("say hello", InsertRequest("", into: .app(into), replacing: "hello", restoring: "🫠 morning")),
+        ("Say old words hello", InsertRequest("old words", into: .app(into), replacing: "old words hello", restoring: " morning")),
     ]
 
     @MainActor

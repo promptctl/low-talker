@@ -76,8 +76,8 @@ import TestProbes
     }
 
     /// The ticket's done-when: a dictation over a selection, cancelled, leaves the field as it was
-    /// before the press, the selected text back character for character. The report says what the
-    /// inserts replaced and that the cancel put it back, so none of it is still gone.
+    /// before the press, the selected text back character for character. The report says the
+    /// cancel put it back, so none of it is still gone.
     @Test func aCancelPutsBackTheSelectionThePressReplaced() async throws {
         let rig = try await Rig(hearing: Self.engine())
         rig.inputMethod.typing("Good morning")
@@ -91,7 +91,6 @@ import TestProbes
         #expect(rig.inputMethod.field == "Good morning")
         #expect(rig.inputMethod.takeBacks == [" hello"])
         #expect(report.outcome.cancelled?.restored == 7)
-        #expect(report.opened?.replaced == 7)
         #expect(report.stillReplaced == 0)
     }
 
@@ -119,11 +118,11 @@ import TestProbes
     }
 
     /// A take-back that is refused puts nothing back, so the selection is still gone, and the
-    /// report says so.
+    /// report says so, counted in characters as a person counts them: two emoji are two.
     @Test func aRefusedTakeBackLeavesTheSelectionReplaced() async throws {
         let rig = try await Rig(hearing: Self.engine())
-        rig.inputMethod.typing("Good morning")
-        rig.inputMethod.selecting(7)
+        rig.inputMethod.typing("Good 🫠🫠")
+        rig.inputMethod.selecting(2)
         Self.begin(rig)
         try await Self.said([1, 2], in: rig) { rig.inputMethod.field == "Good  hello" }
         rig.inputMethod.typing("!")
@@ -133,7 +132,7 @@ import TestProbes
 
         #expect(rig.inputMethod.field == "Good  hello!")
         #expect((report.outcome.failure as? CancelLeftWords)?.cancelled.restored == 0)
-        #expect(report.stillReplaced == 7)
+        #expect(report.stillReplaced == 2)
     }
 
     /// A press cancelled before anything landed asks the input method nothing.
