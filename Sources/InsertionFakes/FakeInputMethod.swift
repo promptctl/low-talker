@@ -119,8 +119,8 @@ public final class FakeInputMethod: Inserter, Sendable {
     /// One commit, as the input method makes it: words bound to another app are refused, a
     /// dictation replaces the selection, and the text a take-back replaces is found before the
     /// caret by the input method's own rule, over the document read as a client with its selection
-    /// at the end. Either is replaced by the request's text as the field lands it, and the answer
-    /// counts what it replaced. [LAW:one-source-of-truth]
+    /// at the end. Either is replaced by the request's text as the field lands it, then the text it
+    /// restores as it was, and the answer says what it replaced. [LAW:one-source-of-truth]
     private static func commit(_ request: InsertRequest, in state: inout State) -> Result<Inserted, InsertFailure> {
         guard request.destination.admits(state.into) else { return .failure(.refused(.dictationIsInAnotherApp)) }
         let field = Array(state.field.utf16)
@@ -129,10 +129,10 @@ public final class FakeInputMethod: Inserter, Sendable {
             ? .success(selection)
             : Replacement.range(of: request.replacing, caret: selection, before: String(decoding: field[..<selection.location], as: UTF16.self))
         guard case .success(let range) = found else { return .failure(.refused(.wordsCannotBeTakenBack)) }
-        let landed = state.landing(request.text)
+        let landed = state.landing(request.text) + request.restoring
         let replaced = String(decoding: field[range.location..<NSMaxRange(range)], as: UTF16.self)
         state.field = String(decoding: field[..<range.location], as: UTF16.self) + landed + String(decoding: field[NSMaxRange(range)...], as: UTF16.self)
         state.selected = 0
-        return .success(Inserted(text: landed, into: state.into, replaced: replaced.count))
+        return .success(Inserted(text: landed, into: state.into, replaced: replaced))
     }
 }

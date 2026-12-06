@@ -26,7 +26,7 @@ import Testing
         let controller = assembled.controller()
 
         controller.activate(field)
-        #expect(await insert("hello", through: assembled) == .inserted(characters: 5, into: "com.example.editor", landed: "Hello", replaced: 0))
+        #expect(await insert("hello", through: assembled) == .inserted(characters: 5, into: "com.example.editor", landed: "Hello", replaced: ""))
         #expect(field.text == "Hello")
 
         controller.deactivateServer(nil)

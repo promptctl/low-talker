@@ -27,9 +27,9 @@ public nonisolated struct Commit: Equatable, Sendable {
         case fitted(Fitted)
         case unfitted(Unreadable)
 
-        /// The characters the words take the place of, where the field was read: the selection,
-        /// or the words a take-back names.
-        public var replaced: Int? {
+        /// The field's own text the words take the place of, where the field was read: the
+        /// selection, or the words a take-back names. The person's words, so said only as a count.
+        public var replaced: String? {
             switch self {
             case .fitted(let fitted): fitted.replaced
             case .unfitted: nil
@@ -47,7 +47,7 @@ public nonisolated struct Commit: Equatable, Sendable {
 
     /// A commit fitted to a field that was read.
     public struct Fitted: Equatable, Sendable, CustomStringConvertible {
-        let replaced: Int
+        let replaced: String
         let before: Before
         let rules: Set<Fitting.Rule>
 
@@ -132,7 +132,7 @@ public nonisolated struct Commit: Equatable, Sendable {
         let after: String
         let location: Int
         let range: NSRange
-        let replaced: Int
+        let replaced: String
         let source: Before
         /// The run's words these continue, or none.
         let continuing: String
@@ -140,30 +140,36 @@ public nonisolated struct Commit: Equatable, Sendable {
 
     /// `request` against `reading`, after `run`, the input method's last words in this client. A
     /// dictation goes in at the selection, fitted to the text either side of it. A take-back goes
-    /// in at the words it names, which must be immediately before the caret, and what it leaves
-    /// there is fitted to the text either side of those words. A field that cannot be read takes a
-    /// dictation as the engine wrote it, and refuses a take-back.
+    /// in at the words it names, which must be immediately before the caret, and the earlier
+    /// dictation it leaves there is fitted to the text either side of those words. A field that
+    /// cannot be read takes a dictation as the engine wrote it, and refuses a take-back.
     ///
     /// [LAW:dataflow-not-control-flow] Both are the same commit over a different place: the
-    /// client's own selection, or the words to take back standing as one.
+    /// client's own selection, or the words to take back standing as one. Either way the field's
+    /// own text the request restores follows the dictation as it was, which is nothing for an
+    /// ordinary insert.
     static func decide(_ request: InsertRequest, against reading: FieldReading, after run: Run?) -> Result<Commit, Untaken> {
         switch (Act(request), reading) {
         case (.dictation, .unreadable(let reason)):
-            .success(Commit(text: request.text, replacementRange: NSRange(location: NSNotFound, length: 0), placement: .unfitted(reason), run: nil))
+            .success(Commit(text: request.text + request.restoring, replacementRange: NSRange(location: NSNotFound, length: 0),
+                            placement: .unfitted(reason), run: nil))
         case (.takingBack, .unreadable(let reason)):
             .failure(.unreadable(reason))
         case (.dictation, .readable(let context)):
-            .success(fitted(request.text, at: dictating(at: context, after: run)))
+            .success(fitted(request, at: dictating(at: context, after: run)))
         case (.takingBack(let words), .readable(let context)):
-            takingBack(words, from: context).map { fitted(request.text, at: $0) }
+            takingBack(words, from: context).map { fitted(request, at: $0) }
         }
     }
 
-    private static func fitted(_ transcript: String, at place: Place) -> Commit {
-        let fitting = Fitting.fit(transcript, between: place.before, and: place.after)
-        return Commit(text: fitting.text, replacementRange: place.range,
+    /// The dictation fitted between the text before `place` and what follows it, the restored text
+    /// first, which goes in after the dictation as it was: the person's own, never fitted.
+    private static func fitted(_ request: InsertRequest, at place: Place) -> Commit {
+        let fitting = Fitting.fit(request.text, between: place.before, and: request.restoring + place.after)
+        let text = fitting.text + request.restoring
+        return Commit(text: text, replacementRange: place.range,
                       placement: .fitted(Fitted(replaced: place.replaced, before: place.source, rules: fitting.rules)),
-                      run: Run(place.continuing + fitting.text, endingAt: place.location + fitting.text.utf16.count))
+                      run: Run(place.continuing + text, endingAt: place.location + text.utf16.count))
     }
 
     /// A dictation's place: the selection, after the field's text, or after `run` where it ends
@@ -176,7 +182,7 @@ public nonisolated struct Commit: Equatable, Sendable {
     private static func dictating(at context: DocumentContext, after run: Run?) -> Place {
         let standing = standing(run, at: context)
         return Place(before: standing.before, after: context.after, location: context.selection.location,
-                     range: NSRange(location: NSNotFound, length: 0), replaced: context.selected.count, source: standing.source,
+                     range: NSRange(location: NSNotFound, length: 0), replaced: context.selected, source: standing.source,
                      continuing: standing.continuing)
     }
 
@@ -200,7 +206,7 @@ public nonisolated struct Commit: Equatable, Sendable {
     private static func takingBack(_ words: String, from context: DocumentContext) -> Result<Place, Untaken> {
         Replacement.range(of: words, caret: context.selection, before: context.before).mapError(Untaken.unfound).map { range in
             Place(before: context.before.droppingLast(units: range.length), after: context.after, location: range.location, range: range,
-                  replaced: words.count, source: .field, continuing: "")
+                  replaced: words, source: .field, continuing: "")
         }
     }
 }

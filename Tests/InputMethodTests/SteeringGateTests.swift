@@ -52,7 +52,7 @@ import Testing
 
         #expect(field.text == "The tail")
         #expect(order.all == [
-            "the app was answered \(InsertionAnswer.inserted(characters: 8, into: cursor.application, landed: "The tail", replaced: 0))",
+            "the app was answered \(InsertionAnswer.inserted(characters: 8, into: cursor.application, landed: "The tail", replaced: ""))",
             "the Return was let through: true",
         ])
     }

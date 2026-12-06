@@ -27,30 +27,71 @@ import TestProbes
         Held.Part(runs: runs.map { Held.Run(words: Transcript(typed: $0.0).words, warning: "held", by: $0.1) })
     }
 
+    /// An insert the input method answered landing as `landed`, in place of `replaced`.
+    private static func performed(_ landed: String, replacing replaced: String? = "") -> Executor.Performed {
+        Executor.Performed(landed: landed, replaced: replaced, into: BundleID(rawValue: "com.apple.TextEdit"), acknowledged: .zero, since: .up)
+    }
+
     /// The press's first commit lands, and a later insert carries earlier dictation and the
     /// press's own held words ahead of its next ones, so its words sit on both sides of the
     /// earlier dictation: all of them are taken back, and the earlier dictation is left where
-    /// it was delivered, counted in the line as it landed fitted again.
+    /// it was delivered, fitted again.
     @Test func thePresssWordsOnBothSidesOfEarlierDictationAreTakenBack() async throws {
         let press = Speaker(), earlier = Speaker()
         let inputMethod = FakeInputMethod()
         let performed = try await Self.field(inputMethod, " hello", " first again there")
         var landed = TakeBack()
-        landed.landed(performed[0].landed, carrying: nil, then: Transcript(typed: " hello"), of: press)
-        landed.landed(performed[1].landed, carrying: Self.carried((" first", earlier), (" again", press)), then: Transcript(typed: " there"), of: press)
+        landed.landed(performed[0], carrying: nil, then: Transcript(typed: " hello"), of: press)
+        landed.landed(performed[1], carrying: Self.carried((" first", earlier), (" again", press)), then: Transcript(typed: " there"), of: press)
         inputMethod.landing { $0 + "." }
-        let since = Date.now
 
-        try await Executor(insertingThrough: inputMethod, clock: .system, log: Logger(subsystem: "lowtalker", category: "take-back-both-sides"))
-            .takeBack(landed, from: performed[1])
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[1])
 
         #expect(inputMethod.field == " first.")
         #expect(landed.words == 3)
         #expect(landed.earlierWords == 1)
-        let lines = try await loggedLines(category: "take-back-both-sides", since: since)
+    }
+
+    /// What the press's insert took the place of goes back after the earlier dictation it carried,
+    /// as it was, and the line counts what was taken back, the earlier dictation as it landed
+    /// fitted again, and the field's own text put back. The fake lands each commit's dictation with
+    /// a space after it, as the input method spaces it from the text that follows.
+    @Test func whatThePresssInsertReplacedGoesBackAfterTheEarlierDictation() async throws {
+        let press = Speaker()
+        let inputMethod = FakeInputMethod()
+        inputMethod.typing("Good morning")
+        inputMethod.selecting(7)
+        inputMethod.landing { $0 + " " }
+        let performed = try await Self.field(inputMethod, "old words hello")
+        var landed = TakeBack()
+        landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(typed: " hello"), of: press)
+        let since = Date.now
+
+        try await Executor(insertingThrough: inputMethod, clock: .system, log: Logger(subsystem: "lowtalker", category: "take-back-restoring"))
+            .takeBack(landed, from: performed[0])
+
+        #expect(inputMethod.field == "Good old words morning")
+        let lines = try await loggedLines(category: "take-back-restoring", since: since)
         #expect(lines.contains {
-            $0.hasPrefix("took back 17 UTF-16 units from com.apple.TextEdit, replacing 24 before the caret with 7 of earlier dictation, in ")
+            $0.hasPrefix("took back 16 UTF-16 units before the caret in com.apple.TextEdit, leaving 10 of earlier dictation and putting back 7 of the field's own text, in ")
         })
+    }
+
+    /// An insert ahead of the press's first word is not taken back, so what it went in over stays
+    /// replaced: the earlier dictation took the selection, not the press.
+    @Test func whatAnInsertAheadOfThePresssFirstWordReplacedStaysReplaced() async throws {
+        let press = Speaker()
+        let inputMethod = FakeInputMethod()
+        inputMethod.typing("Good morning")
+        inputMethod.selecting(7)
+        let performed = try await Self.field(inputMethod, "old words", " hello")
+        var landed = TakeBack()
+        landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: press)
+        landed.landed(performed[1], carrying: nil, then: Transcript(typed: " hello"), of: press)
+
+        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[1])
+
+        #expect(inputMethod.field == "Good old words")
     }
 
     /// Earlier dictation ahead of the press's first word, in the same insert, is taken back with it
@@ -61,7 +102,7 @@ import TestProbes
         let inputMethod = FakeInputMethod()
         let performed = try await Self.field(inputMethod, "old words hello")
         var landed = TakeBack()
-        landed.landed(performed[0].landed, carrying: Self.carried(("old words", nil)), then: Transcript(typed: " hello"), of: press)
+        landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(typed: " hello"), of: press)
 
         try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[0])
 
@@ -78,7 +119,7 @@ import TestProbes
         inputMethod.landing { $0.capitalized }
         let performed = try await Self.field(inputMethod, " hello there")
         var landed = TakeBack()
-        landed.landed(performed[0].landed, carrying: nil, then: Transcript(typed: " hello there"), of: press)
+        landed.landed(performed[0], carrying: nil, then: Transcript(typed: " hello there"), of: press)
 
         try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[0])
 
@@ -92,8 +133,8 @@ import TestProbes
         let inputMethod = FakeInputMethod()
         let performed = try await Self.field(inputMethod, " hello", " first", " typed", " there")
         var landed = TakeBack()
-        landed.landed(" hello", carrying: nil, then: Transcript(typed: " hello"), of: press)
-        landed.landed(" first there", carrying: Self.carried((" first", nil)), then: Transcript(typed: " there"), of: press)
+        landed.landed(Self.performed(" hello"), carrying: nil, then: Transcript(typed: " hello"), of: press)
+        landed.landed(Self.performed(" first there"), carrying: Self.carried((" first", nil)), then: Transcript(typed: " there"), of: press)
 
         await #expect(throws: InsertFailure.refused(.wordsCannotBeTakenBack)) {
             try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[3])
@@ -107,7 +148,7 @@ import TestProbes
         let inputMethod = FakeInputMethod()
         let performed = try await Self.field(inputMethod, "old words")
         var landed = TakeBack()
-        landed.landed(performed[0].landed, carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: Speaker())
+        landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: Speaker())
 
         try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(landed, from: performed[0])
 

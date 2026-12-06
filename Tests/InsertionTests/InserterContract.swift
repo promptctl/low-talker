@@ -18,7 +18,7 @@ import Testing
     static let into = "com.example.editor"
 
     static let answers: [InsertionAnswer] = [
-        .inserted(characters: text.count, into: into, landed: text, replaced: 0),
+        .inserted(characters: text.count, into: into, landed: text, replaced: ""),
         .refused(.noTextFieldHasFocus),
         .refused(.dictationIsInAnotherApp),
         .notYetTaken(characters: text.count, into: into),

@@ -107,12 +107,24 @@ public final class Dictation {
         /// A press the microphone opened for: what it showed while the key was down, the passes
         /// the engine failed to read once its decode was over, none when it read every one, and
         /// what the microphone delivered for it, and how many characters of the field's own its
-        /// inserts took the place of, however it ended: a cancel takes back its words, not them.
+        /// inserts took the place of, however it ended, a cancel that put them back included.
         public struct Opened: Sendable {
             public let duringPress: DuringPress
             public let unread: Partial.Unread?
             public let capture: CapturedAudio.Reading
             public let replaced: Int
+        }
+
+        /// How many characters of the field's own the press's inserts took the place of that are
+        /// still gone: every one, less those a cancel put back. Nil for a press no microphone
+        /// opened for, which inserted nothing.
+        public var stillReplaced: Int? {
+            // A take-back that did not happen is `failed`, as `CancelLeftWords`, and put nothing back.
+            let restored = switch outcome {
+            case .cancelled(let cancelled): cancelled.restored
+            case .session, .usedAsModifier, .failed: 0
+            }
+            return opened.map { $0.replaced - restored }
         }
 
         /// What the microphone delivered, as the press's record says it.
@@ -355,7 +367,7 @@ public final class Dictation {
             state.withLock { state in
                 if let performed = placed.performed {
                     state.performed.append(performed)
-                    state.provenance.takeBack.landed(performed.landed, carrying: placed.carried, then: words, of: self)
+                    state.provenance.takeBack.landed(performed, carrying: placed.carried, then: words, of: self)
                 }
                 state.words += placed.words
             }
@@ -536,7 +548,7 @@ public final class Dictation {
 
         var opened: Report.Opened {
             Report.Opened(duringPress: duringPress, unread: streaming.unread, capture: capture,
-                          replaced: streaming.landed.performed.compactMap(\.replaced).reduce(0, +))
+                          replaced: streaming.landed.performed.compactMap(\.replaced).map(\.count).reduce(0, +))
         }
     }
 
@@ -1072,7 +1084,8 @@ public final class Dictation {
     ///
     /// What it put at the cursor is taken back by one request through the executor, never through
     /// `place`, which would carry held words into it: the request replaces the stretch from its
-    /// first word to the caret with the earlier dictation inside it (`TakeBack`). What no cursor
+    /// first word to the caret with the earlier dictation inside it, then the field's own text
+    /// those inserts took the place of, a selection the press went in over (`TakeBack`). What no cursor
     /// took of its own words the hold let go at the throw (`threwAway`), held or dismissed, since
     /// a cancel discards what is not in the field, and the report counts it. What was said past
     /// the commits is dropped, as for a chord that was a typed key's modifier. Words an insert
@@ -1092,7 +1105,8 @@ public final class Dictation {
         // heard past the commits is counted as dropped.
         let dropped = words(past: heard.streaming, in: await heard.decode.value)
         let cancelled = Cancelled(
-            takenBack: couldNot == nil ? own.takeBack.words : 0, earlierWordsLanded: own.takeBack.earlierWords,
+            takenBack: couldNot == nil ? own.takeBack.words : 0, restored: couldNot == nil ? own.takeBack.restoring.count : 0,
+            earlierWordsLanded: own.takeBack.earlierWords,
             forgotten: own.forgotten,
             standing: own.standingWords, discarded: dropped.isBlank ? 0 : dropped.words.count)
         if let couldNot {
@@ -1201,6 +1215,8 @@ public final class Dictation {
 public struct Cancelled: Sendable, Equatable, CustomStringConvertible {
     /// Its own words that had landed, taken back out of the field.
     public let takenBack: Int
+    /// Characters of the field's own text the inserts taken back had replaced, put back.
+    public let restored: Int
     /// Earlier dictation its inserts carried into the field: delivered, not this press's, so it stays.
     public let earlierWordsLanded: Int
     /// Its own words no cursor took, let go from the hold, held or dismissed.
@@ -1210,8 +1226,9 @@ public struct Cancelled: Sendable, Equatable, CustomStringConvertible {
     /// What was said past the commits, dropped.
     public let discarded: Int
 
-    public init(takenBack: Int, earlierWordsLanded: Int, forgotten: Int, standing: Int, discarded: Int) {
+    public init(takenBack: Int, restored: Int, earlierWordsLanded: Int, forgotten: Int, standing: Int, discarded: Int) {
         self.takenBack = takenBack
+        self.restored = restored
         self.earlierWordsLanded = earlierWordsLanded
         self.forgotten = forgotten
         self.standing = standing
@@ -1219,7 +1236,8 @@ public struct Cancelled: Sendable, Equatable, CustomStringConvertible {
     }
 
     public var description: String {
-        "\(counted(takenBack, "word", "words")) taken back, \(counted(forgotten, "held word", "held words")) let go, \(discarded) heard after the commits dropped; "
+        "\(counted(takenBack, "word", "words")) taken back, \(counted(restored, "replaced character", "replaced characters")) put back, "
+            + "\(counted(forgotten, "held word", "held words")) let go, \(discarded) heard after the commits dropped; "
             + "\(counted(earlierWordsLanded, "earlier word delivered with its inserts stays", "earlier words delivered with its inserts stay")), "
             + "\(counted(standing, "word that may have landed stands", "words that may have landed stand"))"
     }

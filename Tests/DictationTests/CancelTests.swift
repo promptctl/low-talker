@@ -66,7 +66,7 @@ import TestProbes
         #expect(rig.inputMethod.field == "")
         #expect(rig.inputMethod.takeBacks == [" hello there"])
         // The decode read " my friend" past the two commits, which a cancel drops.
-        #expect(cancelled == Cancelled(takenBack: 2, earlierWordsLanded: 0, forgotten: 0, standing: 0, discarded: 2))
+        #expect(cancelled == Cancelled(takenBack: 2, restored: 0, earlierWordsLanded: 0, forgotten: 0, standing: 0, discarded: 2))
         #expect(rig.hold.held == nil)
         #expect(rig.hold.dismissed == nil)
 
@@ -75,9 +75,10 @@ import TestProbes
         #expect(rig.inputMethod.field == " hello there my friend")
     }
 
-    /// A cancel takes back the press's words and not the selection they replaced, so the press's
-    /// report still says how much of the field's own text its inserts took the place of.
-    @Test func aCancelledPressSaysWhatItsInsertsReplaced() async throws {
+    /// The ticket's done-when: a dictation over a selection, cancelled, leaves the field as it was
+    /// before the press, the selected text back character for character. The report says what the
+    /// inserts replaced and that the cancel put it back, so none of it is still gone.
+    @Test func aCancelPutsBackTheSelectionThePressReplaced() async throws {
         let rig = try await Rig(hearing: Self.engine())
         rig.inputMethod.typing("Good morning")
         rig.inputMethod.selecting(7)
@@ -87,9 +88,52 @@ import TestProbes
         Self.cancel(rig)
         let report = await rig.pressReport()
 
-        #expect(report.outcome.cancelled != nil)
-        #expect(rig.inputMethod.field == "Good ")
+        #expect(rig.inputMethod.field == "Good morning")
+        #expect(rig.inputMethod.takeBacks == [" hello"])
+        #expect(report.outcome.cancelled?.restored == 7)
         #expect(report.opened?.replaced == 7)
+        #expect(report.stillReplaced == 0)
+    }
+
+    /// Earlier dictation the insert over the selection carried stays where it landed, and the
+    /// selected text comes back after it, where the press's words were. The fake lands each commit
+    /// with a space after it, as the input method spaces dictation from the text that follows.
+    @Test func earlierWordsStayAheadOfTheSelectionACancelPutsBack() async throws {
+        let rig = try await Rig(hearing: Self.engine())
+        try await Self.holdingEarlierWords(rig)
+        rig.inputMethod.typing("Good morning")
+        rig.inputMethod.selecting(7)
+        rig.inputMethod.landing { $0 + " " }
+        Self.begin(rig)
+        try await Self.said([1, 2], in: rig) { rig.inputMethod.field == "Good old words hello " }
+
+        Self.cancel(rig)
+        let report = await rig.pressReport()
+        let cancelled = try #require(report.outcome.cancelled)
+
+        #expect(rig.inputMethod.field == "Good old words morning")
+        #expect(cancelled.takenBack == 1)
+        #expect(cancelled.earlierWordsLanded == 2)
+        #expect(cancelled.restored == 7)
+        #expect(report.stillReplaced == 0)
+    }
+
+    /// A take-back that is refused puts nothing back, so the selection is still gone, and the
+    /// report says so.
+    @Test func aRefusedTakeBackLeavesTheSelectionReplaced() async throws {
+        let rig = try await Rig(hearing: Self.engine())
+        rig.inputMethod.typing("Good morning")
+        rig.inputMethod.selecting(7)
+        Self.begin(rig)
+        try await Self.said([1, 2], in: rig) { rig.inputMethod.field == "Good  hello" }
+        rig.inputMethod.typing("!")
+
+        Self.cancel(rig)
+        let report = await rig.pressReport()
+
+        #expect(rig.inputMethod.field == "Good  hello!")
+        #expect((report.outcome.failure as? CancelLeftWords)?.cancelled.restored == 0)
+        #expect(report.stillReplaced == 7)
     }
 
     /// A press cancelled before anything landed asks the input method nothing.
@@ -398,11 +442,11 @@ import TestProbes
     /// throws the press away: that insert's answer says where the word is, so it is counted once,
     /// taken back when it landed, standing when it may have, and let go when it came back.
     @Test(arguments: [
-        (nil, Cancelled(takenBack: 2, earlierWordsLanded: 0, forgotten: 0, standing: 0, discarded: 2), nil),
+        (nil, Cancelled(takenBack: 2, restored: 0, earlierWordsLanded: 0, forgotten: 0, standing: 0, discarded: 2), nil),
         (InsertFailure.unreachable(Unreachable(.noAnswer(port: "port", after: .seconds(1)), at: .words)),
-         Cancelled(takenBack: 0, earlierWordsLanded: 0, forgotten: 0, standing: 2, discarded: 2),
+         Cancelled(takenBack: 0, restored: 0, earlierWordsLanded: 0, forgotten: 0, standing: 2, discarded: 2),
          Held.unaccounted(part(" hello there", "\(InsertFailure.unreachable(Unreachable(.noAnswer(port: "port", after: .seconds(1)), at: .words)))"))),
-        (InsertFailure.refused(.noTextFieldHasFocus), Cancelled(takenBack: 0, earlierWordsLanded: 0, forgotten: 2, standing: 0, discarded: 2), nil),
+        (InsertFailure.refused(.noTextFieldHasFocus), Cancelled(takenBack: 0, restored: 0, earlierWordsLanded: 0, forgotten: 2, standing: 0, discarded: 2), nil),
     ] as [(InsertFailure?, Cancelled, Held?)])
     func heldWordsAnInsertInTheAirCarriesAreSettledByItsAnswer(_ answer: InsertFailure?, _ told: Cancelled, _ held: Held?) async throws {
         let rig = try await Rig(hearing: Self.engine())
@@ -438,7 +482,7 @@ import TestProbes
         Self.cancel(rig)
         let cancelled = try #require(await rig.report().cancelled)
 
-        #expect(cancelled == Cancelled(takenBack: 0, earlierWordsLanded: 0, forgotten: 0, standing: 4, discarded: 2))
+        #expect(cancelled == Cancelled(takenBack: 0, restored: 0, earlierWordsLanded: 0, forgotten: 0, standing: 4, discarded: 2))
     }
 
     /// Words that landed on either side of one that may have landed are not one run at the caret,
@@ -519,13 +563,13 @@ import TestProbes
 
     /// A cancelled press's account agrees with each of its counts, one and more than one.
     @Test(arguments: [
-        (1, "1 word taken back, 1 held word let go, 1 heard after the commits dropped; "
+        (1, "1 word taken back, 1 replaced character put back, 1 held word let go, 1 heard after the commits dropped; "
             + "1 earlier word delivered with its inserts stays, 1 word that may have landed stands"),
-        (2, "2 words taken back, 2 held words let go, 2 heard after the commits dropped; "
+        (2, "2 words taken back, 2 replaced characters put back, 2 held words let go, 2 heard after the commits dropped; "
             + "2 earlier words delivered with its inserts stay, 2 words that may have landed stand"),
     ])
     func aCancelledPressTellsEachCountInItsNumber(_ count: Int, _ told: String) {
-        let cancelled = Cancelled(takenBack: count, earlierWordsLanded: count, forgotten: count, standing: count, discarded: count)
+        let cancelled = Cancelled(takenBack: count, restored: count, earlierWordsLanded: count, forgotten: count, standing: count, discarded: count)
         #expect("\(cancelled)" == told)
     }
 }
