@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import Uptime
 
 /// Times an engine the way the app pays for it: one load, then every fixture held
 /// and heard. A hold is simulated in real time: each chunk of the clip reaches the
@@ -19,9 +20,10 @@ import Synchronization
 /// [LAW:effects-at-boundaries] The clock arrives as a parameter and is read here and
 /// nowhere below; scoring is `WordErrorRate`, a pure function, and the engine arrives as
 /// a closure so this harness times whatever stands behind `Transcriber`. A bench run
-/// hands in the wall clock; a test hands in one it moves itself, so what it asserts is
-/// the harness's timeline rather than how fast the machine scheduled it.
-/// [LAW:no-ambient-temporal-coupling]
+/// hands in the host clock. A test runs the harness in virtual time, where the clock moves
+/// only once no work is ready, so what it asserts is the harness's timeline rather than how
+/// fast the machine scheduled it: a clock the test moves while the work runs on the
+/// machine's threads still races that work. [LAW:no-ambient-temporal-coupling]
 public enum LatencyHarness {
     /// How a hold's audio reaches the engine.
     public enum Arrival: String, CaseIterable, Sendable {
@@ -57,8 +59,8 @@ public enum LatencyHarness {
         /// arriving halfway through the hold, and a served stream running through it.
         case served
 
-        /// How long before key-down the served work begins, so the upload is decoding when
-        /// the hold takes the engine.
+        /// How long before key-down the served upload begins, so it is decoding when the hold
+        /// takes the engine.
         public static let lead: TimeInterval = 0.5
         /// How long each served upload is.
         public static let servedSeconds: TimeInterval = 40
@@ -78,10 +80,15 @@ public enum LatencyHarness {
             case .idle: return []
             case .served:
                 let audio = Self.upload(of: fixtures)
+                // [LAW:no-ambient-temporal-coupling] The stream begins whole buffers and a half
+                // before key-down, so key-down falls between two of its buffers: one arriving as
+                // the hold takes the engine would be cancelled or deferred by whichever thread
+                // reached the engine first.
+                let streaming = ((Self.lead / Arrival.streamedChunk).rounded(.up) + 0.5) * Arrival.streamedChunk
                 return [
                     ServedRequest(clip: audio, arrival: .batch, at: -Self.lead),
                     ServedRequest(clip: audio, arrival: .batch, at: hold / 2),
-                    ServedRequest(clip: AudioClip(samples: Array(audio.samples.prefix(AudioClip.sampleCount(for: Self.lead + hold)))), arrival: .streamed, at: -Self.lead),
+                    ServedRequest(clip: AudioClip(samples: Array(audio.samples.prefix(AudioClip.sampleCount(for: streaming + hold)))), arrival: .streamed, at: -streaming),
                 ]
             }
         }
@@ -108,13 +115,13 @@ public enum LatencyHarness {
         }
     }
 
-    public static func measure<C: Clock<Duration>>(
+    public static func measure(
         _ fixtures: [Fixture],
         arrivals: [Arrival],
         servings: [Serving],
         reruns: UInt,
         expecting vocabulary: Vocabulary,
-        on clock: C,
+        on clock: HostClock,
         load: () async throws -> Engine
     ) async throws -> LatencyReport {
         let loading = clock.now
@@ -168,12 +175,12 @@ public enum LatencyHarness {
     /// hold takes the engine at key-down, each chunk reaches it when its audio would have been
     /// captured, the key comes up with the last, and the transcript is awaited; then the
     /// served requests are awaited too, and the uploads' readings handed back.
-    private static func hold<C: Clock<Duration>>(
+    private static func hold(
         _ chunks: [AudioClip],
         amid requests: [ServedRequest],
         with engine: Engine,
         expecting vocabulary: Vocabulary,
-        clock: C
+        clock: HostClock
     ) async throws -> (LatencyReport.Run, Transcript, uploads: [String]) {
         // [LAW:no-ambient-temporal-coupling] The timeline is the requests' own: key-down
         // comes once the earliest of them has begun.
@@ -190,47 +197,49 @@ public enum LatencyHarness {
                     return request.arrival == .batch ? text : nil
                 }
             }
-            try await clock.sleep(until: start, tolerance: nil)
-            let hold = engine.turns.hold()
-            let firstText = Mutex<C.Instant?>(nil)
-            let (audio, feed) = AsyncStream<AudioClip>.makeStream()
-            async let transcription = engine.dictation.transcribe(audio, expecting: vocabulary) { partial in
-                // A pass over leading quiet reads nothing; the text shown is the first
-                // partial with words in it.
-                let shown: C.Instant? = partial.text.isEmpty ? nil : clock.now
-                firstText.withLock { $0 = $0 ?? shown }
+            try await clock.sleep(until: start)
+            let run: LatencyReport.Run
+            let final: Transcript
+            do {
+                // [LAW:no-ambient-temporal-coupling] The hold ends with this scope, however it
+                // ends, so one that fails leaves no served request waiting on it.
+                let hold = engine.turns.hold()
+                defer { hold.release() }
+                let firstText = Mutex<HostTime?>(nil)
+                let (audio, feed) = AsyncStream<AudioClip>.makeStream()
+                async let transcription = engine.dictation.transcribe(audio, expecting: vocabulary) { partial in
+                    // A pass over leading quiet reads nothing; the text shown is the first
+                    // partial with words in it.
+                    let shown: HostTime? = partial.text.isEmpty ? nil : clock.now
+                    firstText.withLock { $0 = $0 ?? shown }
+                }
+                var captured: TimeInterval = 0
+                for chunk in chunks {
+                    captured += chunk.duration
+                    // [LAW:no-ambient-temporal-coupling] The sleep is the hold: audio exists
+                    // only once it has been spoken, and this is the one place that says when.
+                    try await clock.sleep(until: start.advanced(by: .seconds(captured)))
+                    feed.yield(chunk)
+                }
+                let keyUp = clock.now
+                feed.finish()
+                final = try await transcription.transcript
+                let shown = clock.now
+                run = LatencyReport.Run(keyUpToTranscript: keyUp.duration(to: shown), holdToFirstText: start.duration(to: firstText.withLock { $0 } ?? shown))
             }
-            var captured: TimeInterval = 0
-            for chunk in chunks {
-                captured += chunk.duration
-                // [LAW:no-ambient-temporal-coupling] The sleep is the hold: audio exists
-                // only once it has been spoken, and this is the one place that says when.
-                try await clock.sleep(until: start.advanced(by: .seconds(captured)), tolerance: nil)
-                feed.yield(chunk)
-            }
-            let keyUp = clock.now
-            feed.finish()
-            let heard: Result<Transcript, any Error>
-            do { heard = .success(try await transcription.transcript) } catch { heard = .failure(error) }
-            let shown = clock.now
-            // Let go of whatever became of the transcript, so a failed hold leaves no served
-            // request waiting on it.
-            hold.release()
-            let final = try heard.get()
-            let first = firstText.withLock { $0 } ?? shown
             var uploads: [String] = []
             for try await case let text? in served { uploads.append(text) }
-            return (LatencyReport.Run(keyUpToTranscript: keyUp.duration(to: shown), holdToFirstText: start.duration(to: first)), final, uploads)
+            return (run, final, uploads)
         }
     }
 
     /// Hands `chunks` to `hear` as a caller would: a batch whole at `start`, since an upload
     /// was recorded before it was sent, and a stream a chunk at a time as it is captured.
-    private static func feed<C: Clock<Duration>>(
+    private static func feed(
         _ chunks: [AudioClip],
-        from start: C.Instant,
+        from start: HostTime,
         arriving arrival: Arrival,
-        clock: C,
+        clock: HostClock,
         hear: (AsyncStream<AudioClip>) async throws -> Transcript
     ) async throws -> Transcript {
         let (audio, feed) = AsyncStream<AudioClip>.makeStream()
@@ -239,7 +248,7 @@ public enum LatencyHarness {
             var captured: TimeInterval = 0
             for chunk in chunks {
                 captured += arrival == .batch ? 0 : chunk.duration
-                try await clock.sleep(until: start.advanced(by: .seconds(captured)), tolerance: nil)
+                try await clock.sleep(until: start.advanced(by: .seconds(captured)))
                 feed.yield(chunk)
             }
         }()

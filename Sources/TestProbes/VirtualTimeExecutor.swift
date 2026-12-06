@@ -12,53 +12,101 @@ import Uptime
 /// task's children (`async let`, task groups) follow it. An unstructured `Task {}` takes no
 /// preference from its caller, so a part that starts one takes the executor to start it on, as
 /// `EngineTurns(decodingOn:)` does. Work that ran anywhere else and then hands a job back here
-/// fails the run as `.escaped`, since the clock may have moved while it ran. [LAW:no-silent-failure]
+/// fails the run as `.escaped`, since the clock may have moved while it ran. Work elsewhere that
+/// never hands a job back, such as a `Task {}` nothing awaits, goes unseen, and the machine times
+/// whatever it does. [LAW:no-silent-failure]
 public final class VirtualTimeExecutor: TaskExecutor {
+    private enum Phase {
+        /// Not driven yet: the operation's first job is handed in from the caller's thread.
+        case starting
+        /// Every job runs on `thread`; one handed in from any other ran outside virtual time.
+        case driving(thread: UInt64)
+        /// The run is over: a job handed in now is work bound to virtual time that outlived it.
+        case ended
+        /// The run failed and said so: what its work hands back now is kept, never run.
+        case failed
+    }
+
     private struct State {
+        var phase = Phase.starting
         var ready: [UnownedJob] = []
-        /// The thread running the jobs while a run is under way.
-        var driver: UInt64?
         var escaped = false
+        var cancelled = false
+        /// Whether the operation has returned or thrown.
+        var ended = false
     }
 
     private let clock: ManualHostClock
     private let state = Mutex(State())
 
-    public init(advancing clock: ManualHostClock) {
+    private init(advancing clock: ManualHostClock) {
         self.clock = clock
     }
 
     public func enqueue(_ job: consuming ExecutorJob) {
         let job = UnownedJob(job)
         let thread = currentThread
-        state.withLock { state in
-            if let driver = state.driver, driver != thread { state.escaped = true }
+        let late = state.withLock { state in
+            switch state.phase {
+            case .driving(let driver) where driver != thread: state.escaped = true
+            case .starting, .driving, .failed: break
+            case .ended: return true
+            }
             state.ready.append(job)
+            return false
         }
+        precondition(!late, "a job came to a run in virtual time after it ended: work bound to the run outlived it")
     }
 
-    /// Runs `operation` to its end in virtual time and returns what it returned.
-    public func run<T: Sendable>(_ operation: sending @escaping () async throws -> T) async throws -> T {
-        let ended = Flag()
-        let task = Task(executorPreference: self) {
-            defer { ended.raise() }
-            return try await operation()
+    /// Runs `operation` to its end in virtual time, on an executor of this run's own that it is
+    /// handed, and returns what it returned. A run that fails, or whose caller is cancelled,
+    /// cancels the operation and runs what that frees before it throws, so the operation is not
+    /// left waiting on an executor nothing drives. A job handed to the executor once the run has
+    /// ended stops the process.
+    public static func run<T: Sendable>(advancing clock: ManualHostClock, _ operation: sending @escaping (VirtualTimeExecutor) async throws -> T) async throws -> T {
+        let executor = VirtualTimeExecutor(advancing: clock)
+        let task = Task(executorPreference: executor) {
+            defer { executor.state.withLock { $0.ended = true } }
+            return try await operation(executor)
         }
-        try await onAThreadOfItsOwn { () throws(VirtualTimeFailure) in try self.drive(until: ended) }
+        try await withTaskCancellationHandler {
+            try await onAThreadOfItsOwn { try executor.drive(cancelling: task.cancel) }
+        } onCancel: {
+            executor.state.withLock { $0.cancelled = true }
+        }
         return try await task.value
     }
 
-    private func drive(until ended: Flag) throws(VirtualTimeFailure) {
-        state.withLock { $0.driver = currentThread }
-        defer { state.withLock { $0.driver = nil } }
-        while true {
+    /// Runs every job on this thread until the operation has ended and none is ready. A failure
+    /// cancels the operation from this thread, so the jobs the cancel frees are handed in by the
+    /// run's own thread rather than taken for escapes, and runs them before it throws.
+    private func drive(cancelling operation: () -> Void) throws {
+        state.withLock { $0.phase = .driving(thread: currentThread) }
+        do {
+            while let job = try next() { job.runSynchronously(on: asUnownedTaskExecutor()) }
+            state.withLock { $0.phase = .ended }
+        } catch {
+            operation()
             while let job = state.withLock({ $0.ready.isEmpty ? nil : $0.ready.removeFirst() }) {
                 job.runSynchronously(on: asUnownedTaskExecutor())
             }
-            if state.withLock({ $0.escaped }) { throw .escaped(at: clock.now) }
-            if ended.raised { return }
-            guard let next = clock.nextDeadline else { throw .stalled(at: clock.now) }
-            clock.set(to: next)
+            state.withLock { $0.phase = .failed }
+            throw error
+        }
+    }
+
+    /// The next job to run, the clock moved to the next moment anything sleeps until while none
+    /// is ready; nil once the operation has ended and none is.
+    private func next() throws -> UnownedJob? {
+        while true {
+            let (cancelled, escaped) = state.withLock { ($0.cancelled, $0.escaped) }
+            if cancelled { throw CancellationError() }
+            if escaped { throw VirtualTimeFailure.escaped(at: clock.now) }
+            let (job, ended) = state.withLock { state in (state.ready.isEmpty ? nil : state.ready.removeFirst(), state.ended) }
+            if let job { return job }
+            if ended { return nil }
+            guard let deadline = clock.nextDeadline else { throw VirtualTimeFailure.stalled(at: clock.now) }
+            clock.set(to: deadline)
         }
     }
 }
