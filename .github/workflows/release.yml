@@ -4,8 +4,7 @@
 #
 # [LAW:one-source-of-truth] The recipe is scripts/release's, the same one a release made on a
 # Mac runs. This file provisions a runner with the credentials and the model, runs it,
-# publishes what it prints, and has scripts/move-cask move the tap's cask to it. What it
-# decides itself is how long to wait for the model cache and which tags are prereleases. The
+# publishes what it prints, and has scripts/move-cask move the tap's cask to it. The
 # credentials are repository secrets that scripts/release-secrets checks and sets.
 name: Release
 
@@ -211,13 +210,12 @@ jobs:
 
       # The release is published by now, so if the cask does not move, `gh workflow run
       # low-talker.yaml --repo promptctl/homebrew-tap` moves it without re-running this job.
-      - name: The tap's cask is at the newest release
+      - name: The tap's cask is at this release
         env:
           GH_TOKEN: ${{ steps.tap.outputs.token }}
           READ_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          scripts/move-cask 600 10 | tee "$RUNNER_TEMP/move-cask.log" \
+          scripts/move-cask "${TAG#v}" 600 10 | tee -a "$GITHUB_STEP_SUMMARY" \
             || { echo "::error::$TAG is published; move the cask with \`gh workflow run low-talker.yaml --repo promptctl/homebrew-tap\` rather than re-running this job"; exit 1; }
-          tail -n 1 "$RUNNER_TEMP/move-cask.log" >> "$GITHUB_STEP_SUMMARY"
