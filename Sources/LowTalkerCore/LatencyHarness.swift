@@ -178,50 +178,50 @@ public enum LatencyHarness {
         // [LAW:no-ambient-temporal-coupling] The timeline is the requests' own: key-down
         // comes once the earliest of them has begun.
         let start = clock.now.advanced(by: .seconds(requests.reduce(0) { max($0, -$1.at) }))
-        let served = requests.map { request in
-            Task {
-                let text = try await Self.feed(request.clip.chunks(of: request.arrival.chunk(of: request.clip)), from: start.advanced(by: .seconds(request.at)), arriving: request.arrival, clock: clock) { audio in
-                    try await engine.served.transcribe(audio, expecting: .empty) { _ in }.transcript
-                }.text
-                return request.arrival == .batch ? text : nil
+        // [LAW:no-ambient-temporal-coupling] The served callers are the hold's children: a hold
+        // that ends by throwing cancels them and waits for them, so none is left asking the engine
+        // behind the next hold.
+        return try await withThrowingTaskGroup(of: String?.self) { served in
+            for request in requests {
+                served.addTask {
+                    let text = try await Self.feed(request.clip.chunks(of: request.arrival.chunk(of: request.clip)), from: start.advanced(by: .seconds(request.at)), arriving: request.arrival, clock: clock) { audio in
+                        try await engine.served.transcribe(audio, expecting: .empty) { _ in }.transcript
+                    }.text
+                    return request.arrival == .batch ? text : nil
+                }
             }
+            try await clock.sleep(until: start, tolerance: nil)
+            let hold = engine.turns.hold()
+            let firstText = Mutex<C.Instant?>(nil)
+            let (audio, feed) = AsyncStream<AudioClip>.makeStream()
+            async let transcription = engine.dictation.transcribe(audio, expecting: vocabulary) { partial in
+                // A pass over leading quiet reads nothing; the text shown is the first
+                // partial with words in it.
+                let shown: C.Instant? = partial.text.isEmpty ? nil : clock.now
+                firstText.withLock { $0 = $0 ?? shown }
+            }
+            var captured: TimeInterval = 0
+            for chunk in chunks {
+                captured += chunk.duration
+                // [LAW:no-ambient-temporal-coupling] The sleep is the hold: audio exists
+                // only once it has been spoken, and this is the one place that says when.
+                try await clock.sleep(until: start.advanced(by: .seconds(captured)), tolerance: nil)
+                feed.yield(chunk)
+            }
+            let keyUp = clock.now
+            feed.finish()
+            let heard: Result<Transcript, any Error>
+            do { heard = .success(try await transcription.transcript) } catch { heard = .failure(error) }
+            let shown = clock.now
+            // Let go of whatever became of the transcript, so a failed hold leaves no served
+            // request waiting on it.
+            hold.release()
+            let final = try heard.get()
+            let first = firstText.withLock { $0 } ?? shown
+            var uploads: [String] = []
+            for try await case let text? in served { uploads.append(text) }
+            return (LatencyReport.Run(keyUpToTranscript: keyUp.duration(to: shown), holdToFirstText: start.duration(to: first)), final, uploads)
         }
-        // A hold that ends by throwing takes its served callers with it, so none is left
-        // asking the engine behind the next hold; once they have been awaited this is moot.
-        defer { served.forEach { $0.cancel() } }
-        try await clock.sleep(until: start, tolerance: nil)
-        let hold = engine.turns.hold()
-        let firstText = Mutex<C.Instant?>(nil)
-        let (audio, feed) = AsyncStream<AudioClip>.makeStream()
-        async let transcription = engine.dictation.transcribe(audio, expecting: vocabulary) { partial in
-            // A pass over leading quiet reads nothing; the text shown is the first
-            // partial with words in it.
-            let shown: C.Instant? = partial.text.isEmpty ? nil : clock.now
-            firstText.withLock { $0 = $0 ?? shown }
-        }
-        var captured: TimeInterval = 0
-        for chunk in chunks {
-            captured += chunk.duration
-            // [LAW:no-ambient-temporal-coupling] The sleep is the hold: audio exists
-            // only once it has been spoken, and this is the one place that says when.
-            try await clock.sleep(until: start.advanced(by: .seconds(captured)), tolerance: nil)
-            feed.yield(chunk)
-        }
-        let keyUp = clock.now
-        feed.finish()
-        let heard: Result<Transcript, any Error>
-        do { heard = .success(try await transcription.transcript) } catch { heard = .failure(error) }
-        let shown = clock.now
-        // Let go of whatever became of the transcript, so a failed hold leaves no served
-        // request waiting on it.
-        hold.release()
-        let final = try heard.get()
-        let first = firstText.withLock { $0 } ?? shown
-        var uploads: [String] = []
-        for request in served {
-            if let text = try await request.value { uploads.append(text) }
-        }
-        return (LatencyReport.Run(keyUpToTranscript: keyUp.duration(to: shown), holdToFirstText: start.duration(to: first)), final, uploads)
     }
 
     /// Hands `chunks` to `hear` as a caller would: a batch whole at `start`, since an upload

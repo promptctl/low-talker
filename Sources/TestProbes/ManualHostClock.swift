@@ -22,7 +22,11 @@ public final class ManualHostClock: Sendable {
 
     public var now: HostTime { hands.now }
 
-    /// Moves `now` forward and wakes every sleeper whose deadline it has reached.
+    /// The earliest moment anything sleeps until, or nil while nothing sleeps.
+    public var nextDeadline: HostTime? { hands.nextDeadline }
+
+    /// Moves `now` forward and wakes every sleeper whose deadline it has reached: earliest
+    /// deadline first, and those due at one moment in the order they began to sleep.
     public func advance(by duration: Duration) {
         hands.set(to: hands.now + duration)
     }
@@ -49,13 +53,18 @@ private final class Hands: Sendable {
 
     var now: HostTime { state.withLock { $0.now } }
 
+    var nextDeadline: HostTime? { state.withLock { $0.sleepers.values.map(\.deadline).min() } }
+
     func set(to moment: HostTime) {
         let woken = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
             precondition(moment >= state.now, "the host clock never goes back; \(moment.uptime) is before \(state.now.uptime)")
             state.now = moment
-            let due = state.sleepers.filter { $0.value.deadline <= state.now }
-            due.keys.forEach { state.sleepers.removeValue(forKey: $0) }
-            return due.values.map(\.continuation)
+            // [LAW:no-ambient-temporal-coupling] Woken in an order the test wrote, not the order
+            // a hash table, seeded afresh in each process, lists them: work run one job at a time
+            // (`VirtualTimeExecutor`) runs in the order its sleepers wake.
+            let due = state.sleepers.filter { $0.value.deadline <= state.now }.sorted { ($0.value.deadline, $0.key) < ($1.value.deadline, $1.key) }
+            due.forEach { state.sleepers.removeValue(forKey: $0.key) }
+            return due.map(\.value.continuation)
         }
         woken.forEach { $0.resume() }
     }

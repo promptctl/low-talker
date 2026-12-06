@@ -122,7 +122,11 @@ public final class EngineTurns: Sendable {
     /// snapshot something must poll to one it can await.
     private let onReadingChanged: @Sendable () -> Void
 
-    public init(onReadingChanged: @escaping @Sendable () -> Void = {}) {
+    /// Where each decode's task runs.
+    private let decodes: any TaskExecutor
+
+    public init(decodingOn decodes: any TaskExecutor = globalConcurrentExecutor, onReadingChanged: @escaping @Sendable () -> Void = {}) {
+        self.decodes = decodes
         self.onReadingChanged = onReadingChanged
     }
 
@@ -186,8 +190,10 @@ public final class EngineTurns: Sendable {
         while true {
             let id = try await turn(caller, rerun: rerun, ledger: ledger)
             // A task of its own, so that a hold can cancel the decode without cancelling the
-            // caller, who is still owed its outcome.
-            let task = Task { await Result(catching: decode) }
+            // caller, who is still owed its outcome. [LAW:no-ambient-temporal-coupling] An
+            // unstructured task takes no executor from its caller, so it is told where to run: a
+            // test running the engine in virtual time hands its own executor in.
+            let task = Task(executorPreference: decodes) { await Result(catching: decode) }
             let preemptedBeforeStart = state.withLock { state in
                 state.decoding?.cancel = { task.cancel() }
                 return state.decoding?.preempted == true

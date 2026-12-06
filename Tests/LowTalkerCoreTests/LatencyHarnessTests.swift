@@ -1,7 +1,6 @@
 import Foundation
 import LowTalkerCore
 import LowTalkerCoreFakes
-import Synchronization
 import TestProbes
 import Testing
 
@@ -185,12 +184,17 @@ private func fixedEar(heard: String, turns: EngineTurns = EngineTurns()) -> Fake
             try Self.fixture("exact", says: "see you at noon"),
             try Self.fixture("close", says: "see me at noon soon"),
         ]
-        var loads = 0
-        let ear = fixedEar(heard: "See you at noon.")
+        let clock = ManualHostClock()
+        let time = VirtualTimeExecutor(advancing: clock)
+        let ear = fixedEar(heard: "See you at noon.", turns: EngineTurns(decodingOn: time))
         let vocabulary = Vocabulary([try Vocabulary.Term("noon")])
-        let report = try await LatencyHarness.measure(fixtures, arrivals: [.batch], servings: [.idle], reruns: 2, expecting: vocabulary, on: ContinuousClock()) {
-            loads += 1
-            return LatencyHarness.Engine(ear)
+        let (report, loads) = try await time.run {
+            var loads = 0
+            let report = try await LatencyHarness.measure(fixtures, arrivals: [.batch], servings: [.idle], reruns: 2, expecting: vocabulary, on: clock.clock) {
+                loads += 1
+                return LatencyHarness.Engine(ear)
+            }
+            return (report, loads)
         }
         #expect(loads == 1)
         // Every hold is told the vocabulary, reruns included.
@@ -210,22 +214,18 @@ private func fixedEar(heard: String, turns: EngineTurns = EngineTurns()) -> Fake
     /// the second buffer's, since the ear hears the first as nothing. Batched, the
     /// clip arrives whole at key-up and the first text can only follow the hold.
     ///
-    /// On `TestClock`, each chunk's moment comes only once the ear has heard the one
-    /// before, so the readings are the harness's timeline exactly, on any machine.
-    @Test(.timeLimit(.minutes(1))) func streamedArrivalHandsOverABufferAtATime() async throws {
+    /// In virtual time the readings are the harness's timeline exactly, on any machine.
+    @Test func streamedArrivalHandsOverABufferAtATime() async throws {
         let clip = AudioClip(samples: Array(repeating: 0.1, count: AudioClip.sampleCount(for: 0.35)))
-        let ear = fixedEar(heard: "hi")
-        let clock = TestClock()
+        let clock = ManualHostClock()
+        let time = VirtualTimeExecutor(advancing: clock)
+        let ear = fixedEar(heard: "hi", turns: EngineTurns(decodingOn: time))
         let arrivals: [LatencyHarness.Arrival] = [.batch, .streamed]
         let chunks = arrivals.map { clip.chunks(of: $0.chunk(of: clip)).count }
-        async let measured = LatencyHarness.measure([try Self.fixture("held", says: "hi", clip: clip)], arrivals: arrivals, servings: [.idle], reruns: 0, expecting: .empty, on: clock) { LatencyHarness.Engine(ear) }
-        let changes = Changes()
-        ear.noting(changes)
-        for heard in 1...chunks.reduce(0, +) {
-            try await clock.advanceToNextDeadline()
-            await changes.settled { ear.utterances.map(\.clips).reduce(0, +) == heard }
+        let fixture = try Self.fixture("held", says: "hi", clip: clip)
+        let report = try await time.run {
+            try await LatencyHarness.measure([fixture], arrivals: arrivals, servings: [.idle], reruns: 0, expecting: .empty, on: clock.clock) { LatencyHarness.Engine(ear) }
         }
-        let report = try await measured
         #expect(report.fixtures.map(\.arrival) == arrivals)
         #expect(chunks == [1, 4])
         #expect(ear.utterances.map(\.clips) == chunks)
@@ -238,14 +238,22 @@ private func fixedEar(heard: String, turns: EngineTurns = EngineTurns()) -> Fake
 
     /// While serving, every hold has three served callers around it: an upload begun
     /// before key-down, one arriving halfway through, and a stream running from before
-    /// key-down to key-up. Under each hold the upload arriving halfway and the stream's next
-    /// pass wait, two deferred decodes a hold. Each upload is checked against what the same
-    /// upload reads with nothing else asking, which is heard once, after every hold.
+    /// key-down to key-up. The fake hears in no time, so the upload begun before key-down is
+    /// heard before the hold, and the stream's buffer due at key-down finds the hold already
+    /// holding the engine, since the hold began to sleep first. So under each hold the upload
+    /// arriving halfway and the stream's next pass wait, two deferred decodes a hold, and none
+    /// is cancelled. Each upload is checked against what the same upload reads with nothing
+    /// else asking, which is heard once, after every hold.
     @Test func servingAsksTheServedEngineAroundEveryHold() async throws {
-        let spoken = fixedEar(heard: "hi")
+        let clock = ManualHostClock()
+        let time = VirtualTimeExecutor(advancing: clock)
+        let spoken = fixedEar(heard: "hi", turns: EngineTurns(decodingOn: time))
         let served = fixedEar(heard: "served", turns: spoken.turns)
-        let report = try await LatencyHarness.measure([try Self.fixture("one", says: "hi")], arrivals: [.batch], servings: [.idle, .served], reruns: 1, expecting: .empty, on: ContinuousClock()) {
-            LatencyHarness.Engine(dictation: spoken, served: served.served, turns: spoken.turns)
+        let fixture = try Self.fixture("one", says: "hi")
+        let report = try await time.run {
+            try await LatencyHarness.measure([fixture], arrivals: [.batch], servings: [.idle, .served], reruns: 1, expecting: .empty, on: clock.clock) {
+                LatencyHarness.Engine(dictation: spoken, served: served.served, turns: spoken.turns)
+            }
         }
         #expect(report.fixtures.map(\.serving) == [.idle, .served])
         #expect(report.fixtures.map(\.served) == [LatencyReport.Served(cancelled: 0, deferred: 0, changed: 0), LatencyReport.Served(cancelled: 0, deferred: 4, changed: 0)])
@@ -276,8 +284,14 @@ private func fixedEar(heard: String, turns: EngineTurns = EngineTurns()) -> Fake
     }
 
     @Test func aSingleRunIsItsOwnMedian() async throws {
-        let report = try await LatencyHarness.measure([try Self.fixture("one", says: "hi")], arrivals: [.batch], servings: [.idle], reruns: 0, expecting: .empty, on: ContinuousClock()) {
-            LatencyHarness.Engine(fixedEar(heard: "hi"))
+        let clock = ManualHostClock()
+        let time = VirtualTimeExecutor(advancing: clock)
+        let ear = fixedEar(heard: "hi", turns: EngineTurns(decodingOn: time))
+        let fixture = try Self.fixture("one", says: "hi")
+        let report = try await time.run {
+            try await LatencyHarness.measure([fixture], arrivals: [.batch], servings: [.idle], reruns: 0, expecting: .empty, on: clock.clock) {
+                LatencyHarness.Engine(ear)
+            }
         }
         let result = report.fixtures[0]
         #expect(result.later.isEmpty)
