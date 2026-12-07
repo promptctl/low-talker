@@ -51,7 +51,8 @@ MODEL_SOURCE := $(HOME)/Library/Application Support/low-talker/hub
 # installs apart from it. Each is signed with the entitlements xcodegen writes for it.
 SCHEME := LowTalker
 APP := $(PRODUCTS)/LowTalker.app
-APP_ENTITLEMENTS := App/Generated/LowTalker.entitlements
+VOICE_ENTITLEMENTS_DIR := $(if $(findstring Developer ID Application,$(SIGNING_IDENTITY)),$(abspath $(DERIVED_DATA)/voice-entitlements),$(abspath App/Generated))
+APP_ENTITLEMENTS := $(VOICE_ENTITLEMENTS_DIR)/LowTalker.entitlements
 INPUT_METHOD := $(PRODUCTS)/LowTalker Input Method.app
 INPUT_METHOD_ENTITLEMENTS := App/Generated/LowTalker-InputMethod.entitlements
 XCODE_RESOLVED_DIR := LowTalker.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
@@ -71,13 +72,14 @@ XCODE_RESOLVED_DIR := LowTalker.xcodeproj/project.xcworkspace/xcshareddata/swift
 # and the log can say when the input method answering is of another build.
 define build_app
 	xcodegen generate
+	$(if $(findstring Developer ID Application,$(SIGNING_IDENTITY)),scripts/voice-group-entitlements App/Generated "$(VOICE_ENTITLEMENTS_DIR)")
 	mkdir -p $(XCODE_RESOLVED_DIR)
 	cp Package.resolved $(XCODE_RESOLVED_DIR)/Package.resolved
 	revision=$$(scripts/source-revision) && \
 	xcodebuild -project LowTalker.xcodeproj -scheme $(SCHEME) -configuration $(CONFIGURATION) \
 		-onlyUsePackageVersionsFromResolvedFile \
 		-derivedDataPath $(DERIVED_DATA) BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" PERSONAL_COSETTE="$(PERSONAL_COSETTE)" \
-		ACCEPTS_CONNECTIONS=$(ACCEPTS_CONNECTIONS) SOURCE_REVISION="$$revision" \
+		VOICE_ENTITLEMENTS_DIR="$(VOICE_ENTITLEMENTS_DIR)" ACCEPTS_CONNECTIONS=$(ACCEPTS_CONNECTIONS) SOURCE_REVISION="$$revision" \
 		$(if $(SIGNING_IDENTITY),CODE_SIGN_IDENTITY="$(SIGNING_IDENTITY)") build
 endef
 

@@ -68,7 +68,12 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
         let prepared = PreparedSynthesizer()
         synthesizer = prepared
         Task.detached {
-            do { await prepared.complete(.success(try await load())) }
+            ProviderMemory.sample("before_model")
+            do {
+                let model = try await load()
+                ProviderMemory.sample("model_ready")
+                await prepared.complete(.success(model))
+            }
             catch { await prepared.complete(.failure(error)) }
         }
         try super.init(componentDescription: componentDescription, options: options)
@@ -112,6 +117,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                 let metrics = OSAllocatedUnfairLock(initialState: (first: Duration?.none, count: 0, pending: NSRange?.none))
                 var outcome = "finished", length = 0, rate = 1.0
                 defer {
+                    ProviderMemory.sample("request_finished")
                     let result = metrics.withLock { $0 }
                     log.info("speech_request voice=\(identifier, privacy: .public) text_length=\(length) rate=\(rate) first_frame=\(String(describing: result.first), privacy: .public) audio_frames=\(result.count) outcome=\(outcome, privacy: .public)")
                 }

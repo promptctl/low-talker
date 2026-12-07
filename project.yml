@@ -41,6 +41,7 @@ configs:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    VOICE_ENTITLEMENTS_DIR: $(SRCROOT)/App/Generated
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: LowTalker Dev
     ENABLE_HARDENED_RUNTIME: YES
@@ -161,6 +162,8 @@ targets:
         # Only the voice visibility selection crosses to the speech provider.
         com.apple.security.temporary-exception.shared-preference.read-write:
           - ai.promptctl.low-talker.voice-visibility
+        com.apple.security.temporary-exception.files.home-relative-path.read-write:
+          - /Library/Application Support/ai.promptctl.low-talker.voices/
         com.apple.security.device.audio-input: true
         com.apple.security.files.user-selected.read-only: true
         com.apple.security.temporary-exception.mach-register.global-name:
@@ -253,6 +256,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: LowTalker
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": $(VOICE_ENTITLEMENTS_DIR)/LowTalker.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: ai.promptctl.low-talker
         # Adds com.apple.security.network.server to the entitlements written above when
         # ACCEPTS_CONNECTIONS is YES, so the network build's server can listen; the Makefile's
@@ -270,7 +274,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Shown inside macOS's microphone dialog, under the app's name. The guided setup
         # explains the same thing first, so the dialog repeats what the person just read.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: LowTalker listens only while you hold or tap your dictation key, to turn what you say into text. What it hears never leaves this Mac.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: LowTalker uses the microphone for dictation and when you record a voice. Audio stays on this Mac.
         # Where the bundle's resources hold the carried store, as ModelStore.carriedResourceName
         # names it; CarriedModelStoreTests holds the two equal. [LAW:one-source-of-truth]
         MODEL_STORE_RESOURCE: model-store
@@ -300,6 +304,7 @@ targets:
         product: SpeechProvider
     settings:
       base:
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": $(VOICE_ENTITLEMENTS_DIR)/LowTalkerSpeech.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: ai.promptctl.low-talker.speech
         PRODUCT_NAME: LowTalkerSpeech
         INFOPLIST_KEY_CFBundleDisplayName: Low Talker Voices
@@ -309,6 +314,10 @@ targets:
       path: App/Generated/LowTalkerSpeech.entitlements
       properties:
         com.apple.security.app-sandbox: true
+        com.apple.security.temporary-exception.files.home-relative-path.read-only:
+          - /Library/Application Support/ai.promptctl.low-talker.voices/
+        com.apple.security.temporary-exception.files.home-relative-path.read-write:
+          - /Library/Application Support/ai.promptctl.low-talker.voices/Recordings/Encoded/
         # The app's Voices window owns changes to this one domain.
         com.apple.security.temporary-exception.shared-preference.read-only:
           - ai.promptctl.low-talker.voice-visibility
