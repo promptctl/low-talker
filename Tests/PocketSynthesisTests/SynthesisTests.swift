@@ -93,6 +93,13 @@ private func stubSynthesizer(eosLogit: Float = 0) throws -> PocketSynthesizer {
         let cache = try VoiceCache(snapshot)
         #expect(cache.positions == Array(repeating: 3, count: VoiceCache.layers))
         #expect(cache.caches.allSatisfy { $0.count == 2 * 3 * 1024 * 4 })
+        let first = cache.caches[0].withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+        let expected = Float(samples.count) * 0.1 / Float(VoiceRecording.encoderWindow)
+        #expect(abs(first - expected) < 0.00001)
+        let inverse = try await encoder.encode(VoiceRecording(samples: samples.map { -$0 }))
+        let inverseCache = try VoiceCache(inverse)
+        let other = inverseCache.caches[0].withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+        #expect(abs(other + expected) < 0.00001)
     }
 
     @Test func aChunkWithoutAnEndSignalReportsTruncation() async throws {
