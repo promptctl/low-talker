@@ -29,6 +29,9 @@ done
     echo '}'
 } >"$set/Contents.json"
 
+mobile=App/Mobile/Assets.xcassets/AppIcon.appiconset
+rsvg-convert -w 1024 --stylesheet App/Icons/MobileIcon.css App/Icons/AppIcon.svg -o "$mobile/AppIcon.png"
+
 # The Input menu's glyph: a template image, one 16 pt TIFF carrying its 1x and 2x.
 rsvg-convert -w 16 App/Icons/InputMethod.svg -o "$scratch/glyph.png"
 rsvg-convert -w 32 App/Icons/InputMethod.svg -o "$scratch/glyph@2x.png"

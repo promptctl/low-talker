@@ -12,7 +12,7 @@
       <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#0B0930" flood-opacity="0.45"/>
     </filter>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect id="background" x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
   <g filter="url(#sh)">
     <path d="M300 270 H724 A96 96 0 0 1 820 366 V610 A96 96 0 0 1 724 706 H452 L336 800 Q318 814 320 790 L330 706 H300 A96 96 0 0 1 204 610 V366 A96 96 0 0 1 300 270 Z" fill="#F7F6FF"/>
   </g>
