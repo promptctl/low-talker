@@ -39,6 +39,7 @@ import Uptime
     @Test func aReadyAppSaysItsStatusAndOffersEveryItem() {
         #expect(Menu(Self.readings()).rows == Self.quiet + [
             .item(GuidedSetup.title, .openSetUp, check: nil),
+            .item("Voices…", .openVoices, check: nil),
             .item("Benchmark…", .openBench, check: nil),
             .item("Open at Login", .toggleOpenAtLogin, check: .off),
             .item("Hold Return for Dictated Words", .toggleReturnHold, check: .off),

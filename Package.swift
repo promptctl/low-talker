@@ -8,6 +8,8 @@ let package = Package(
     name: "low-talker",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "PocketSpeech", targets: ["PocketSpeech"]),
+        .library(name: "SpeechProvider", targets: ["SpeechProvider"]),
         .library(name: "PocketSynthesis", targets: ["PocketSynthesis"]),
         .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
         .library(name: "PocketVoice", targets: ["PocketVoice"]),
@@ -38,6 +40,12 @@ let package = Package(
     ],
     targets: [
         .target(name: "ModelStorage"),
+        .target(name: "PocketSpeech", dependencies: ["Identity", "SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
+        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis"]),
+        .target(name: "SpeechRender"),
+        .systemLibrary(name: "CExpat"),
+        .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),
+        .testTarget(name: "SpeechProviderTests", dependencies: ["SpeechProvider", "SpeechSynthesisFakes", "SpeechRender"]),
         .target(name: "SpeechSynthesis"),
         .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
         .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),

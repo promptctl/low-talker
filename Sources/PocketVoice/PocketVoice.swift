@@ -63,6 +63,7 @@ public enum PocketPack: String, StoredModel {
 
 public struct Voice: Codable, Hashable, Sendable {
     public let name: String
+    public let gainDecibels: Double
     public let recording: URL
     public let source: Source
     public var embedding: String { "constants_bin/\(name).safetensors" }
@@ -83,8 +84,9 @@ public struct Voice: Codable, Hashable, Sendable {
         }
     }
 
-    private init(_ name: String, _ source: Source, _ path: String) {
+    private init(_ name: String, _ gainDecibels: Double, _ source: Source, _ path: String) {
         self.name = name
+        self.gainDecibels = gainDecibels
         self.source = source
         let repository = source == .commonVoice ? "pocket-tts/blob/add_lang_not_documented" : "tts-voices/blob/main"
         self.recording = URL(string: "https://huggingface.co/kyutai/\(repository)/\(path)")!
@@ -92,28 +94,29 @@ public struct Voice: Codable, Hashable, Sendable {
 
     // [LAW:one-source-of-truth] The model installer, the speech provider and the
     // notices all name speakers from the recording that licensed their voice.
+    public static let defaultName = "alba"
     public static let catalog = [
-        Voice("alba", .alba, "alba-mackenna/casual.wav"),
-        Voice("anna", .vctk, "vctk/p228_023_enhanced.wav"),
-        Voice("azelma", .vctk, "vctk/p303_023_enhanced.wav"),
-        Voice("bill_boerst", .voiceZero, "voice-zero/bill_boerst.wav"),
-        Voice("caro_davy", .voiceZero, "voice-zero/caro_davy.wav"),
-        Voice("charles", .vctk, "vctk/p254_023_enhanced.wav"),
-        Voice("eponine", .vctk, "vctk/p262_023_enhanced.wav"),
-        Voice("estelle", .kyutai, "unmute-prod-website/developpeuse-3.wav"),
-        Voice("eve", .vctk, "vctk/p361_023_enhanced.wav"),
-        Voice("fantine", .vctk, "vctk/p244_023_enhanced.wav"),
-        Voice("george", .vctk, "vctk/p315_023_enhanced.wav"),
-        Voice("giovanni", .commonVoice, "common_voice_it_36520747-enhanced-v2.mp3"),
-        Voice("jane", .vctk, "vctk/p339_023_enhanced.wav"),
-        Voice("javert", .unmute, "voice-donations/Butter.wav"),
-        Voice("lola", .commonVoice, "common_voice_es_19762977-enhanced-v2.mp3"),
-        Voice("marius", .unmute, "voice-donations/Selfie.wav"),
-        Voice("mary", .vctk, "vctk/p333_023_enhanced.wav"),
-        Voice("michael", .vctk, "vctk/p360_023_enhanced.wav"),
-        Voice("paul", .vctk, "vctk/p259_023_enhanced.wav"),
-        Voice("peter_yearsley", .voiceZero, "voice-zero/peter_yearsley.wav"),
-        Voice("stuart_bell", .voiceZero, "voice-zero/stuart_bell.wav"),
-        Voice("vera", .vctk, "vctk/p229_023_enhanced.wav")
+        Voice("alba", -3.24, .alba, "alba-mackenna/casual.wav"),
+        Voice("anna", -3.59, .vctk, "vctk/p228_023_enhanced.wav"),
+        Voice("azelma", -2.19, .vctk, "vctk/p303_023_enhanced.wav"),
+        Voice("bill_boerst", 5.92, .voiceZero, "voice-zero/bill_boerst.wav"),
+        Voice("caro_davy", 2.51, .voiceZero, "voice-zero/caro_davy.wav"),
+        Voice("charles", -0.46, .vctk, "vctk/p254_023_enhanced.wav"),
+        Voice("eponine", -1.64, .vctk, "vctk/p262_023_enhanced.wav"),
+        Voice("estelle", -2.19, .kyutai, "unmute-prod-website/developpeuse-3.wav"),
+        Voice("eve", -1.23, .vctk, "vctk/p361_023_enhanced.wav"),
+        Voice("fantine", -1.48, .vctk, "vctk/p244_023_enhanced.wav"),
+        Voice("george", -1.19, .vctk, "vctk/p315_023_enhanced.wav"),
+        Voice("giovanni", 4.46, .commonVoice, "common_voice_it_36520747-enhanced-v2.mp3"),
+        Voice("jane", -0.81, .vctk, "vctk/p339_023_enhanced.wav"),
+        Voice("javert", 3.94, .unmute, "voice-donations/Butter.wav"),
+        Voice("lola", -1.64, .commonVoice, "common_voice_es_19762977-enhanced-v2.mp3"),
+        Voice("marius", 8.53, .unmute, "voice-donations/Selfie.wav"),
+        Voice("mary", -2.79, .vctk, "vctk/p333_023_enhanced.wav"),
+        Voice("michael", -0.25, .vctk, "vctk/p360_023_enhanced.wav"),
+        Voice("paul", -2.33, .vctk, "vctk/p259_023_enhanced.wav"),
+        Voice("peter_yearsley", 9.60, .voiceZero, "voice-zero/peter_yearsley.wav"),
+        Voice("stuart_bell", 12.15, .voiceZero, "voice-zero/stuart_bell.wav"),
+        Voice("vera", -2.61, .vctk, "vctk/p229_023_enhanced.wav")
     ]
 }

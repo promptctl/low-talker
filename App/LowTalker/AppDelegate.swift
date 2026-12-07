@@ -208,6 +208,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - the bench
 
+    private lazy var voices = VoicesWindow()
+    @objc private func openVoices() { voices.show() }
+
     private lazy var bench = BenchWindow(runs: app.benchRuns, carried: carried)
 
     @objc private func openBench() {
@@ -366,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .discardKeptSpeech: #selector(discardKeptSpeech)
         case .openSetUp: #selector(openSetUp)
         case .openBench: #selector(openBench)
+        case .openVoices: #selector(openVoices)
         case .toggleOpenAtLogin: #selector(toggleOpenAtLogin)
         case .toggleReturnHold: #selector(toggleReturnHold)
         case .toggleServing: #selector(toggleServing)

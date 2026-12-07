@@ -144,6 +144,21 @@ class VariantTests(unittest.TestCase):
                 self.assertRefused(self.signed("app", self.app), self.signed("input-method", self.input_method, programs),
                                    "its one program is Contents/MacOS/input-method")
 
+    def test_embedded_provider_must_have_its_own_declared_entitlements(self):
+        app = self.signed("app", self.app)
+        method = self.signed("input-method", self.input_method)
+        declared = generated / "LowTalkerSpeech.entitlements"
+        spec = plistlib.loads(declared.read_bytes())
+        for grant, ok in [(spec, True), ({**spec, "com.apple.security.network.client": True}, False)]:
+            provider = self.signed("voice", grant)
+            path = app / "Contents/PlugIns/LowTalkerSpeech.appex"
+            path.parent.mkdir(exist_ok=True)
+            if path.exists():
+                shutil.rmtree(path)
+            shutil.copytree(provider, path)
+            result = subprocess.run([reader, app, APP_DECLARED, method, INPUT_METHOD_DECLARED, declared], capture_output=True)
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+
     def test_a_bundle_signed_with_no_entitlements_is_refused(self):
         self.assertRefused(self.signed("app", self.app), self.signed("input-method", None), "signed with no entitlements")
         self.assertRefused(self.signed("app", None), self.signed("input-method", self.input_method), "signed with no entitlements")

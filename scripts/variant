@@ -26,6 +26,7 @@ app=${1:?$usage}
 app_declared=${2:?$usage}
 input_method=${3:?$usage}
 input_method_declared=${4:?$usage}
+speech_declared=${5:-}
 
 fail() {
   echo "variant: $1" >&2
@@ -51,7 +52,7 @@ signed() {
   # link to either - runs under a signature this does not read. So the bundle carries no program
   # but itself (low-builds-b4e.tvx), which also refuses what a warm DerivedData kept from an
   # earlier build.
-  programs=$(find "$1" \( -type l -o -type f -perm +111 \) -print) || fail "cannot list the programs in $1"
+  programs=$(find "$1" -path "${2:-/does-not-match-a-bundle}" -prune -o \( -type l -o -type f -perm +111 \) -print) || fail "cannot list the programs in $1"
   [[ $programs == "$1/Contents/MacOS/$executable" ]] \
     || fail "$1 carries the programs [$programs], and its one program is Contents/MacOS/$executable"
   entitlements=$(codesign -d --entitlements - --xml "$1") || fail "codesign cannot read the signature of $1"
@@ -65,7 +66,20 @@ input_method_expected=$(declared "$input_method_declared")
 [[ $input_method_signed == "$input_method_expected" ]] \
   || fail "the input method $input_method is signed with $input_method_signed, and in either build with $input_method_declared's $input_method_expected"
 
-app_signed=$(signed "$app")
+speech=""
+if [[ -n "$speech_declared" ]]; then
+  speech="$app/Contents/PlugIns/LowTalkerSpeech.appex"
+  [[ -d "$speech" && ! -L "$speech" ]] || fail "$app is missing its speech provider"
+  speech_signed=$(signed "$speech")
+  speech_expected=$(declared "$speech_declared")
+  [[ "$speech_signed" == "$speech_expected" ]] || fail "speech provider has unexpected entitlements: $speech_signed"
+  codesign --verify --strict "$speech" || fail "speech provider signature does not verify"
+  team_of() { codesign -dv --verbose=4 "$1" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}'; }
+  app_team=$(team_of "$app") || fail "cannot read app signing team"
+  speech_team=$(team_of "$speech") || fail "cannot read speech signing team"
+  [[ -n "$app_team" && "$app_team" == "$speech_team" ]] || fail "speech provider signing team differs from app"
+fi
+app_signed=$(signed "$app" "$speech")
 offline=$(declared "$app_declared")
 network=$(jq -cS '. + {"com.apple.security.network.server": true}' <<<"$offline")
 case "$app_signed" in

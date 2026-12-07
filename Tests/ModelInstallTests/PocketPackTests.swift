@@ -23,6 +23,7 @@ import Testing
     }
     let weights = try selected(.weights)
     #expect(Set(weights.filter { $0.hasSuffix(".safetensors") }) == Set(Voice.catalog.map(\.embedding)))
+    #expect(Voice.catalog.contains { $0.name == Voice.defaultName })
     #expect(Voice.catalog.count == 22)
     let excluded = ["cosette", "jean", "rafael", "daan", "juergen"].map { "constants_bin/\($0).safetensors" }
     for path in excluded {

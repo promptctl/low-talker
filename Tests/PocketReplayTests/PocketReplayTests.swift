@@ -22,12 +22,13 @@ struct PocketReplayTests {
         for voice in Voice.catalog { voices.append((voice.name, try await synth.conditioning(for: voice))) }
         let encoder = try PocketVoiceEncoder(installed)
         let recording = try fixtureRecording()
-        voices.append(("fixture-recording", try await encoder.encode(recording)))
+        let recorded = try await encoder.encode(recording).calibrated(using: synth)
+        voices.append(("fixture-recording", recorded))
         for (name, conditioning) in voices {
             for sentence in sentences {
                 let samples = Mutex<[Float]>([])
                 try await synth.synthesize(sentence, voice: conditioning, seed: 123) { frame in
-                    samples.withLock { $0.append(contentsOf: frame.samples) }
+                    samples.withLock { $0.append(contentsOf: conditioning.level.apply(frame.samples)) }
                 }
                 let pcm = samples.withLock { $0 }
                 let clip = try resample(pcm)
