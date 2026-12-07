@@ -56,7 +56,7 @@ settings:
     # the third. scripts/release refuses a build number no higher than the count of release
     # tags on other commits.
     MARKETING_VERSION: 0.1.0
-    CURRENT_PROJECT_VERSION: "12"
+    CURRENT_PROJECT_VERSION: "13"
     # Must match Notices.resource, as checked by CarriedNoticesTests.
     NOTICES_RESOURCE: Acknowledgements.txt
 
