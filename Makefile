@@ -150,7 +150,7 @@ test: signing-identity
 
 .PHONY: ios-libraries
 ios-libraries:
-	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketVoice
+	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketSynthesis
 
 # `test`, sampled and killed if its test process hangs: what CI runs.
 test-watchdog:

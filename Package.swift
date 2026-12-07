@@ -8,6 +8,8 @@ let package = Package(
     name: "low-talker",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "PocketSynthesis", targets: ["PocketSynthesis"]),
+        .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
         .library(name: "PocketVoice", targets: ["PocketVoice"]),
         .library(name: "ModelStorage", targets: ["ModelStorage"]),
         .library(name: "LowTalkerCore", targets: ["LowTalkerCore"]),
@@ -36,6 +38,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "ModelStorage"),
+        .target(name: "SpeechSynthesis"),
+        .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
+        .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),
         .target(name: "PocketVoice", dependencies: ["ModelStorage"]),
         .testTarget(name: "ModelStorageTests", dependencies: ["ModelStorage"]),
         // [LAW:one-way-deps] Core knows nothing of the app; the app links it.
