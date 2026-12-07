@@ -21,7 +21,7 @@
 /// [LAW:effects-at-boundaries] A value with no engine and no clock: words come in
 /// with the sample count they were read through, and the engine reads out where
 /// to start next and what to say first. The pass itself is the engine's.
-struct Hearing {
+struct Hearing: PassBookkeeping {
     /// Samples a settled word must end before a pass's end.
     let margin: Int
     /// How many confirmed words a pass starts from.
@@ -31,19 +31,8 @@ struct Hearing {
     private(set) var confirmed: [Transcript.Word] = []
     /// The latest pass's reading of everything after the confirmed words.
     private(set) var tentative: [Transcript.Word] = []
-    /// Samples the latest pass read through.
-    private(set) var heard = 0
     /// Passes that changed the last confirmed word's punctuation.
     private(set) var repunctuated = 0
-    /// The passes the engine failed to read, none before the first.
-    private(set) var missed: Missed?
-
-    /// [LAW:types-are-the-program] The samples the latest pass the engine failed to read had
-    /// been handed, and the passes it failed to read so far, which one miss sets together.
-    struct Missed {
-        let through: Int
-        let unread: Partial.Unread
-    }
 
     init(margin: Int, context: Int) {
         precondition(margin >= 0, "a margin reaches back from a pass's end, not forward")
@@ -93,16 +82,24 @@ struct Hearing {
         prefix.first.map { AudioClip.sampleCount(for: $0.time.lowerBound) } ?? 0
     }
 
-    /// The sample count the speech must exceed before a pass is worth starting while
-    /// the utterance is still being spoken: new audio since the last pass, and more
-    /// than `margin` past the cut, so the first pass reads a second of speech rather
-    /// than a fragment padded out with silence. A pass the engine failed to read
-    /// leaves its audio to the next pass, which waits for more than that one was
-    /// handed, so the hold does not read the same failure again over the same audio.
-    /// Once the utterance has ended, any speech past `heard` is worth the last pass,
-    /// however short.
-    var passable: Int {
-        max(heard, missed?.through ?? 0, cut + margin)
+    /// More than `margin` past the cut, so the first pass reads a second of speech rather
+    /// than a fragment padded out with silence.
+    var floor: Int {
+        cut + margin
+    }
+
+    /// The speech with its hangover: Whisper reads the hangover's quiet as it reads the silence
+    /// standing in for it, so a pass over more of it reads the same words, and the encoder costs
+    /// the same however short the tail. So when the speaker stops before releasing the key, the
+    /// pass in flight at key-up is the last one.
+    static var hears: Utterance.Extent { .speech }
+
+    /// This hearing with a pass over `speech` taken in, which `decode` reads as words from the
+    /// cut on, the prefix's first.
+    func reading(_ speech: Utterance.Speech, by decode: (Pass) async throws(TranscriptionFailure) -> [Transcript.Word]) async throws(TranscriptionFailure) -> Hearing {
+        var next = self
+        next.hear(try await decode(Pass(samples: speech.samples, arrived: speech.arrived, prefix: prefix)), through: speech.samples.count)
+        return next
     }
 
     /// Takes in a pass that read `words`, from the cut through `end` samples. The
@@ -121,26 +118,13 @@ struct Hearing {
         let settled = fresh.prefix(agreed).prefix { AudioClip.sampleCount(for: $0.time.upperBound) <= end - margin }
         confirmed += settled
         tentative = Array(fresh.dropFirst(settled.count))
-        heard = end
-    }
-
-    /// The engine failed to read a pass handed `end` samples, for `failure`. What the passes
-    /// before it read stands, and the next pass reads this one's audio again with more after it.
-    mutating func miss(through end: Int, for failure: TranscriptionFailure) {
-        missed = Missed(through: end, unread: Partial.Unread(passes: (missed?.unread.passes ?? 0) + 1, latest: failure))
     }
 
     /// [LAW:types-are-the-program] The partial's confirmed words are the ones whose text
     /// is final, so a reader can take them as they come: every confirmed word but the
     /// last, whose punctuation the next pass may still revise.
-    var partial: Partial {
-        Partial(confirmed: Transcript(words: confirmed.dropLast()), tentative: Transcript(words: confirmed.suffix(1) + tentative), repunctuated: repunctuated, unread: missed?.unread)
-    }
-
-    /// The utterance as heard so far, which is the transcript once no more audio
-    /// comes: the last pass's reading is final when nothing follows it.
-    var transcript: Transcript {
-        Transcript(words: confirmed + tentative)
+    func partial(unread: Partial.Unread?) -> Partial {
+        Partial(confirmed: Transcript(words: confirmed.dropLast()), tentative: Transcript(words: confirmed.suffix(1) + tentative), repunctuated: repunctuated, unread: unread)
     }
 }
 
@@ -155,75 +139,5 @@ extension Hearing {
 
         var cut: Int { Hearing.cut(prefix) }
         var saying: String { Hearing.saying(prefix) }
-    }
-
-    /// Hears an utterance out as it arrives: fills it from `audio`, and runs `pass`
-    /// over the speech so far whenever the engine is free and speech worth a pass has
-    /// arrived, feeding the words back in and telling `partial` what is heard so far.
-    /// The last pass's reading is the transcript, told with the quiet the utterance let
-    /// go. Engine-agnostic: `pass` is the engine, `margin` the span it decodes no window
-    /// under, and `context` how many confirmed words it is told to say first.
-    ///
-    /// [LAW:dataflow-not-control-flow] The one branch is the utterance's own state:
-    /// speech to hear, or nothing more. A pass over what is there is the same pass
-    /// whether the key is still down or just came up, and the last pass's reading is
-    /// the transcript once no speech follows it. During the hold a pass waits for
-    /// speech worth one; once the utterance has ended, whatever speech no pass has
-    /// heard gets the last pass, however short, and the engine pads it out to its
-    /// floor. So a tap-to-toggle "yes" is heard, not decoded as nothing, and a hold
-    /// with nothing said in it is still no pass at all.
-    ///
-    /// A pass during the hold is speculative: the next one rereads its audio. So one the
-    /// engine fails to read leaves the reading to the next, and the partial counts it.
-    /// Only the last pass's failure, the transcript's own reading, fails the utterance,
-    /// as does any pass once the decode is cancelled. [LAW:no-silent-failure]
-    static func transcribe(
-        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
-        margin: Int,
-        context: Int,
-        pass: (Pass) async throws(TranscriptionFailure) -> [Transcript.Word],
-        partial: (Partial) -> Void
-    ) async throws(TranscriptionFailure) -> Transcription {
-        let utterance = Utterance()
-        // A value, because an `async let` throws untyped.
-        async let fed = Result { () async throws(TranscriptionFailure) in try await utterance.fill(from: audio) }
-        var hearing = Hearing(margin: margin, context: context)
-        var heard = await utterance.audio(beyond: hearing.passable)
-        while heard.samples.count > hearing.heard {
-            do throws(TranscriptionFailure) {
-                let words = try await pass(Pass(samples: heard.samples, arrived: heard.arrived, prefix: hearing.prefix))
-                hearing.hear(words, through: heard.samples.count)
-            } catch {
-                if heard.ended || Task.isCancelled { throw error }
-                hearing.miss(through: heard.samples.count, for: error)
-            }
-            if heard.ended { break }
-            partial(heard.timeline.place(hearing.partial))
-            heard = await utterance.audio(beyond: hearing.passable)
-        }
-        try await fed.get()
-        // Timed from the audio's first sample, not from the quiet the utterance let go.
-        return Transcription(transcript: heard.timeline.place(hearing.transcript), quiet: heard.timeline.quiet)
-    }
-}
-
-/// An engine told its prompt, hearing an utterance in passes: `followed` characters of the text it
-/// follows are told to every pass, and each pass is read by `pass` on a turn of the engine.
-///
-/// [LAW:one-type-per-behavior] Every engine hears its passes the same way, so an engine hands over
-/// only its pass, the span it decodes no window under, and how many confirmed words a pass starts from.
-struct PromptedHearing: Prompted {
-    let followed: Int
-    let margin: Int
-    let context: Int
-    let turns: EngineTurns
-    let caller: EngineTurns.Caller
-    let pass: @Sendable (Hearing.Pass) async throws(TranscriptionFailure) -> [Transcript.Word]
-
-    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
-        let (turns, caller, pass) = (turns, caller, pass)
-        return try await Hearing.transcribe(audio, margin: margin, context: context, pass: { heard async throws(TranscriptionFailure) in
-            try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await pass(heard) }
-        }, partial: partial)
     }
 }

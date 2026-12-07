@@ -29,6 +29,17 @@ import WhisperKit
     /// What a pass the engine fails to read throws: a word WhisperKit timed as ending before it starts.
     static let unreadable = TranscriptionFailure.unreadable(.whisperKit(.wordEndsBeforeStart(WordTiming(word: " you", tokens: [0], start: 0.7, end: 0.5, probability: 0.9))))
 
+    /// The passes over `audio`, kept by Whisper's bookkeeping, each read by `decode`.
+    static func hearing(
+        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
+        decode: (Hearing.Pass) async throws(TranscriptionFailure) -> [Transcript.Word],
+        partial: (Partial) -> Void
+    ) async throws(TranscriptionFailure) -> Transcription {
+        try await Passes.transcribe(audio, from: Hearing(margin: margin, context: 3), pass: { speech, hearing async throws(TranscriptionFailure) in
+            try await hearing.reading(speech, by: decode)
+        }, partial: partial)
+    }
+
     /// Runs the loop over `clips`, recording every pass and every partial; the passes
     /// numbered in `failing`, counting from 1, throw `unreadable`.
     /// `feed` is called with the audio feed and a stream of the passes so far, so a
@@ -44,7 +55,7 @@ import WhisperKit
         var partials: [Partial] = []
         // Kept rather than thrown, so the feed is let go and waited for however the loop ends.
         let transcription = await Result { () async throws(TranscriptionFailure) in
-            try await Hearing.transcribe(clips, margin: margin, context: 3, pass: { pass throws(TranscriptionFailure) in
+            try await Self.hearing(clips, decode: { pass throws(TranscriptionFailure) in
                 passes.append(pass)
                 record.yield(pass)
                 if failing(passes.count) { throw unreadable }
@@ -80,12 +91,12 @@ import WhisperKit
         let utterance = Utterance()
         for clip in clips { await utterance.append(clip) }
         await utterance.end()
-        let gate = await utterance.audio(beyond: 0).timeline.quiet
+        let gate = await utterance.audio(beyond: 0, counting: .speech).timeline.quiet
         #expect(gate.room == 0.002 && gate.refusedAsRoom == 60)
-        let transcription = try await Hearing.transcribe(AsyncStream { feed in
+        let transcription = try await Self.hearing(AsyncStream { feed in
             for clip in clips { feed.yield(clip) }
             feed.finish()
-        }, margin: Self.margin, context: 3, pass: { _ in Self.reading }, partial: { _ in })
+        }, decode: { _ in Self.reading }, partial: { _ in })
         #expect(transcription.quiet == gate)
     }
 
@@ -113,7 +124,7 @@ import WhisperKit
         }
         feed.finish()
         var passes: [Hearing.Pass] = []
-        let transcription = try await Hearing.transcribe(clips, margin: Self.margin, context: 3, pass: { pass in
+        let transcription = try await Self.hearing(clips, decode: { pass in
             passes.append(pass)
             return Self.hallucinating(pass)
         }, partial: { _ in })

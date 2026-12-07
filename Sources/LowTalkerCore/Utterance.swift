@@ -15,15 +15,17 @@ import Foundation
 /// otherwise carry words nobody said (low-serve-axq.ium). Speech is sound that holds as a
 /// syllable does (`syllable`); a click sounds too briefly, and goes with the quiet around
 /// it, since a pass over a click is a pass over the quiet it sits in. What was let go is
-/// kept as a `Timeline`, which times the words a pass reads in the audio appended. Trailing
-/// quiet is never worth a pass, during the hold or after it: a pass over the same
-/// speech and more silence reads the same words, and the encoder's cost does not
-/// shrink with the tail. So the pass in flight when the key comes up is the last
-/// one whenever the speaker stopped before releasing, and a hold with nothing said
-/// in it costs no decode at all.
+/// kept as a `Timeline`, which times the words a pass reads in the audio appended. Quiet
+/// past the hangover is never worth a pass, during the hold or after it: it is let go, and
+/// a hold with nothing said in it costs no decode at all. Whether the hangover's own quiet
+/// is worth one is the engine's (`Extent`): an engine that reads it as the silence standing
+/// in for it is handed no pass for it, so the pass in flight when the key comes up is the
+/// last one whenever the speaker stopped before releasing; one that reads a word's soft tail
+/// in it is handed each part of it as it arrives.
 ///
 /// [LAW:no-ambient-temporal-coupling] The wait is on data, not on time: a pass
-/// starts when the speech has grown past a sample count, whatever the clock says.
+/// starts when the speech, as its engine hears it, has grown past a sample count, whatever
+/// the clock says.
 actor Utterance {
     /// The least an utterance's loudest clip can peak at and still be a speaker
     /// rather than a room: 0.01, -40 dBFS. Room noise on an M2 Max's built-in
@@ -71,7 +73,7 @@ actor Utterance {
     /// The window a burst's sounding is measured in: a hundredth of a second.
     static let envelope = AudioClip.sampleCount(for: 0.01)
     /// Audio kept past the last clip with speech in it, so a word's soft tail rides
-    /// with the word. Silence to the encoder either way, so it costs the pass nothing.
+    /// with the word.
     static let hangover = AudioClip.sampleCount(for: 0.3)
     /// Audio kept before the first sample of speech, so a word's soft onset rides with
     /// the word, as its tail does with `hangover`.
@@ -261,17 +263,66 @@ actor Utterance {
         spoken.map { $0 + Self.hangover } ?? 0
     }
 
-    /// The speech so far, once it runs to more than `count` samples or the
-    /// utterance has ended, whichever comes first, how many of its samples arrived
-    /// before the silence standing in for the rest of the hangover, and where it lies
-    /// in the audio appended. [LAW:one-source-of-truth] The timeline comes with the
+    /// How much of that audio has arrived, rather than hangover still to come.
+    private var arrived: Int {
+        min(speechCount, samples.count)
+    }
+
+    /// The speech so far as one pass is handed it: the samples, how many of them arrived before
+    /// the silence standing in for the rest of the hangover, whether nothing more will, and where
+    /// they lie in the audio appended. [LAW:one-source-of-truth] The timeline comes with the
     /// samples it places, so words are never timed by a timeline other than their audio's.
-    func audio(beyond count: Int) async -> (samples: [Float], arrived: Int, ended: Bool, timeline: Timeline) {
-        while speechCount <= count && !ended {
+    struct Speech: Sendable {
+        let samples: [Float]
+        let arrived: Int
+        let ended: Bool
+        let timeline: Timeline
+
+        /// The samples that `arrived`, then the silence standing in for the rest of the `count`
+        /// samples the speech runs to with its hangover.
+        ///
+        /// [LAW:types-are-the-program] Every sample past `arrived` is that silence, so a pass is
+        /// handed no other stand-in, in a test or in the engine.
+        init(arrived: [Float], through count: Int, ended: Bool, timeline: Timeline) {
+            samples = arrived + Array(repeating: 0, count: count - arrived.count)
+            self.arrived = arrived.count
+            self.ended = ended
+            self.timeline = timeline
+        }
+
+        /// How far this speech runs, as an engine that hears `extent` of it counts.
+        func count(_ extent: Extent) -> Int {
+            extent.count(speech: samples.count, arrived: arrived)
+        }
+    }
+
+    /// How much of the speech an engine's reading depends on, which is how far a pass must hear
+    /// past the last one to read anything new.
+    enum Extent: Sendable {
+        /// The speech with its hangover: the engine reads the hangover's quiet as it reads the
+        /// silence standing in for it before it arrives.
+        case speech
+        /// The audio that has arrived: the hangover's quiet can hold a word's soft tail, which
+        /// the engine reads and the silence standing in for it does not.
+        case arrived
+
+        /// The count of this extent of speech that runs to `speech` samples with its hangover,
+        /// `arrived` of them arrived.
+        func count(speech: Int, arrived: Int) -> Int {
+            switch self {
+            case .speech: speech
+            case .arrived: arrived
+            }
+        }
+    }
+
+    /// The speech so far, once `extent` of it runs to more than `count` samples or the utterance
+    /// has ended, whichever comes first.
+    func audio(beyond count: Int, counting extent: Extent) async -> Speech {
+        while extent.count(speech: speechCount, arrived: arrived) <= count && !ended {
             await withCheckedContinuation { waiting.append($0) }
         }
-        let arrived = min(speechCount, samples.count)
-        return (Array(samples.prefix(arrived)) + Array(repeating: 0, count: speechCount - arrived), arrived, ended, timeline)
+        return Speech(arrived: Array(samples.prefix(arrived)), through: speechCount, ended: ended, timeline: timeline)
     }
 
     private func wake() {

@@ -18,17 +18,16 @@ import Testing
         Hearing(margin: margin, context: 3)
     }
 
-    /// Before any pass, a pass needs more than the margin; after one, only new audio.
+    /// Before any pass, a pass needs more than the margin, and a first pass settles nothing.
     @Test func theFirstPassSettlesNothing() {
         var hearing = Self.hearing()
-        #expect(hearing.passable == Self.margin)
+        #expect(hearing.floor == Self.margin)
         #expect(hearing.prefix.isEmpty)
         hearing.hear([Self.word(" see", 0.2, 0.5), Self.word(" you", 0.6, 0.9)], through: Self.samples(3))
         #expect(hearing.confirmed.isEmpty)
         #expect(hearing.tentative.map(\.text) == [" see", " you"])
         #expect(hearing.cut == 0)
-        #expect(hearing.heard == Self.samples(3))
-        #expect(hearing.passable == Self.samples(3))
+        #expect(hearing.floor == Self.margin)
     }
 
     /// Words two passes agree on settle up to the margin before the later pass's
@@ -47,8 +46,8 @@ import Testing
         #expect(hearing.tentative.map(\.text) == [" noon", " soon"])
         #expect(hearing.prefix.map(\.text) == [" see", " you", " at"])
         #expect(hearing.cut == Self.samples(0.2))
-        #expect(hearing.passable == Self.samples(2.5))
-        #expect(hearing.partial.text == " see you at noon soon")
+        #expect(hearing.floor == Self.samples(0.2) + Self.margin)
+        #expect(hearing.partial(unread: nil).text == " see you at noon soon")
     }
 
     /// A word the later pass punctuates differently is still the same word: it
@@ -94,7 +93,7 @@ import Testing
         #expect(hearing.cut == Self.samples(0.05))
         #expect(hearing.confirmed.map(\.text) == [" a"])
         #expect(hearing.tentative.isEmpty)
-        #expect(hearing.passable == Self.samples(4))
+        #expect(hearing.floor == Self.samples(0.05) + Self.margin)
     }
 
     /// A pass reads its prefix back over the prefix's own audio; that reading is
@@ -110,7 +109,7 @@ import Testing
         #expect(hearing.tentative.map(\.text) == [" d"])
         hearing.hear([Self.word(" a", 0, 0.1), Self.word(" b", 0.2, 0.3), Self.word(" c", 0.4, 0.5), Self.word(" d", 2.0, 2.3)], through: Self.samples(4))
         #expect(hearing.confirmed.map(\.text) == [" a", " b", " c", " d"])
-        #expect(hearing.partial.text == " a b c d")
+        #expect(hearing.partial(unread: nil).text == " a b c d")
     }
 
     /// The prefix is said without its final punctuation, and its words are dropped
@@ -125,7 +124,7 @@ import Testing
         #expect(hearing.saying == " there!' hissed Lumpy")
         hearing.hear([Self.word(" there!'", 0.2, 0.3), Self.word(" hissed", 0.4, 0.5), Self.word(" Lumpy", 0.6, 0.7), Self.word(" filled", 2.5, 2.8)], through: Self.samples(3.5))
         #expect(hearing.tentative.map(\.text) == [" filled"])
-        #expect(hearing.partial.text == " Hi there!' hissed Lumpy filled")
+        #expect(hearing.partial(unread: nil).text == " Hi there!' hissed Lumpy filled")
     }
 
     /// A prefix read differently is not the prefix: it stays in the reading, visible
@@ -137,7 +136,7 @@ import Testing
         hearing.hear([Self.word(" a", 0, 0.1), Self.word(" uh", 0.2, 0.3), Self.word(" c", 2.5, 2.8)], through: Self.samples(4))
         #expect(hearing.confirmed.map(\.text) == [" a", " b"])
         #expect(hearing.tentative.map(\.text) == [" uh", " c"])
-        #expect(hearing.partial.text == " a b uh c")
+        #expect(hearing.partial(unread: nil).text == " a b uh c")
     }
 
     /// Once nothing more comes, the last reading is the transcript: confirmed
@@ -191,12 +190,12 @@ import Testing
         var committed = ""
         for (words, through) in revision.passes {
             hearing.hear(words, through: Self.samples(through))
-            committed += cursor.advance(through: hearing.partial.confirmed.words).text
+            committed += cursor.advance(through: hearing.partial(unread: nil).confirmed.words).text
         }
         committed += cursor.advance(through: hearing.transcript.words).text
         #expect(hearing.transcript.text == revision.reads)
         #expect(committed == revision.reads)
-        #expect(hearing.partial.repunctuated == 1)
+        #expect(hearing.partial(unread: nil).repunctuated == 1)
     }
 
     /// The last confirmed word is tentative in the partial, since the next pass may still
@@ -205,13 +204,13 @@ import Testing
         var hearing = Self.hearing()
         hearing.hear([Self.word(" a", 0, 0.1), Self.word(" b", 0.2, 0.3)], through: Self.samples(2))
         hearing.hear([Self.word(" a", 0, 0.1), Self.word(" b", 0.2, 0.3)], through: Self.samples(3))
-        #expect(hearing.partial.confirmed.text == " a")
-        #expect(hearing.partial.tentative.text == " b")
-        #expect(hearing.partial.repunctuated == 0)
+        #expect(hearing.partial(unread: nil).confirmed.text == " a")
+        #expect(hearing.partial(unread: nil).tentative.text == " b")
+        #expect(hearing.partial(unread: nil).repunctuated == 0)
         hearing.hear([Self.word(" a", 0, 0.1), Self.word(" b,", 0.2, 0.3), Self.word(" c", 2.5, 2.8)], through: Self.samples(4))
         hearing.hear([Self.word(" a", 0, 0.1), Self.word(" b,", 0.2, 0.3), Self.word(" c", 2.5, 2.8)], through: Self.samples(4.5))
-        #expect(hearing.partial.confirmed.text == " a b,")
-        #expect(hearing.partial.tentative.text == " c")
-        #expect(hearing.partial.repunctuated == 1)
+        #expect(hearing.partial(unread: nil).confirmed.text == " a b,")
+        #expect(hearing.partial(unread: nil).tentative.text == " c")
+        #expect(hearing.partial(unread: nil).repunctuated == 1)
     }
 }

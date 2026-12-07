@@ -2,9 +2,6 @@ import Foundation
 import LowTalkerCore
 import Testing
 
-private let repository = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-
 /// The bundle's container migration moves a pre-sandbox config to the path the app reads.
 ///
 /// project.yml writes that destination as a build setting, because xcodegen cannot read

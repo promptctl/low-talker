@@ -101,7 +101,7 @@ private struct Shrinking: Unprompted {
             passes += 1
             partial(Partial(confirmed: Transcript(typed: passes == 1 ? " one two" : " one"), tentative: Transcript(words: []), repunctuated: 0, unread: nil))
         }
-        return Transcription(transcript: EngineContractTests.words, quiet: .none)
+        return Transcription(transcript: EngineContractTests.words, quiet: .none, finalPass: true)
     }
 }
 
@@ -111,7 +111,7 @@ private struct Unopened: Unprompted {
         for await _ in audio {
             partial(Partial(confirmed: Transcript(typed: " two"), tentative: Transcript(words: []), repunctuated: 0, unread: nil))
         }
-        return Transcription(transcript: EngineContractTests.words, quiet: .none)
+        return Transcription(transcript: EngineContractTests.words, quiet: .none, finalPass: true)
     }
 }
 
@@ -127,7 +127,7 @@ private struct RefusingLate: Unprompted {
 private struct Turnless: Unprompted {
     func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
         for await _ in audio {}
-        return Transcription(transcript: EngineContractTests.words, quiet: .none)
+        return Transcription(transcript: EngineContractTests.words, quiet: .none, finalPass: true)
     }
 }
 
@@ -144,7 +144,7 @@ private struct Claiming: Transcriber {
 
         func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
             for await _ in audio {}
-            return Transcription(transcript: EngineContractTests.words, quiet: .none)
+            return Transcription(transcript: EngineContractTests.words, quiet: .none, finalPass: true)
         }
     }
 }
