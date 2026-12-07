@@ -88,6 +88,12 @@ struct Hearing: PassBookkeeping {
         cut + margin
     }
 
+    /// The speech with its hangover: Whisper reads the hangover's quiet as it reads the silence
+    /// standing in for it, so a pass over more of it reads the same words, and the encoder costs
+    /// the same however short the tail. So when the speaker stops before releasing the key, the
+    /// pass in flight at key-up is the last one.
+    var hears: Utterance.Extent { .speech }
+
     /// This hearing with a pass over `speech` taken in, which `decode` reads as words from the
     /// cut on, the prefix's first.
     func reading(_ speech: Utterance.Speech, by decode: (Pass) async throws(TranscriptionFailure) -> [Transcript.Word]) async throws(TranscriptionFailure) -> Hearing {

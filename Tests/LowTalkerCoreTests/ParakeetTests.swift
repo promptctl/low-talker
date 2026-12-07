@@ -552,6 +552,31 @@ struct LateNetwork: ParakeetNetwork {
     }
 }
 
+/// A network that hears nothing in a frame of digital silence, as an encoder hears a word's soft
+/// tail in the quiet after it and nothing in the silence standing in for that quiet before it
+/// arrives; elsewhere it answers as the network it wraps. It says each time it is asked to encode.
+struct AudibleNetwork: ParakeetNetwork {
+    let network: ScriptedNetwork
+    let encoding: AsyncStream<Void>.Continuation
+
+    var startState: PredictorState { network.startState }
+
+    /// Each frame carries the peak of its samples.
+    func encode(_ samples: ArraySlice<Float>) throws -> EncodedWindow {
+        encoding.yield()
+        return EncodedWindow(frames: try network.encode(samples).frames.map { frame in
+            let start = Int(frame.features[0])
+            return EncodedFrame(features: frame.features + [AudioClip.peak(of: samples[start..<min(start + ParakeetWindow.frameSamples, samples.endIndex)])])
+        })
+    }
+
+    func predict(_ token: Int, from state: PredictorState) throws -> (Prediction, PredictorState) { try network.predict(token, from: state) }
+
+    func joint(_ frame: EncodedFrame, _ prediction: Prediction) throws -> JointStep {
+        frame.features[1] == 0 ? network.silence : try network.joint(EncodedFrame(features: [frame.features[0]]), prediction)
+    }
+}
+
 /// A network that fails its `failingJoint`th joint call, counting from 1, and answers every
 /// other call as the network it wraps does.
 final class FailingNetwork: ParakeetNetwork {
@@ -599,6 +624,26 @@ final class FailingNetwork: ParakeetNetwork {
     @Test func aClipIsHeardAsItsWords() async throws {
         let engine = try ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
         #expect(try await engine.transcribe(Self.speech, expecting: .empty).transcript.text == " one two three four")
+    }
+
+    /// A word whose frame sounds only in the quiet after the speech is read from that quiet once
+    /// it arrives, though the pass in flight when it came read silence in its place.
+    @Test func aWordSoundingInTheQuietAfterTheSpeechIsRead() async throws {
+        let (encodes, encoding) = AsyncStream<Void>.makeStream()
+        let network = AudibleNetwork(network: ScriptedNetwork(spoken: [1_280: (300, 1), 16 * 1_280: (301, 1)]), encoding: encoding)
+        let engine = try ParakeetTranscriber(model: .parakeet(.tdtV3), network: network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
+        let (clips, feed) = AsyncStream<AudioClip>.makeStream()
+        let feeding = Task {
+            var encoded = encodes.makeAsyncIterator()
+            feed.yield(PassesTests.speech(1.2))
+            _ = await encoded.next()
+            feed.yield(PassesTests.quiet(0.2))
+            feed.finish()
+        }
+        let heard = try await engine.prompted(expecting: .empty, following: "").transcribe(clips, partial: { _ in })
+        encoding.finish()
+        await feeding.value
+        #expect(heard.transcript.text == " one two")
     }
 
     /// Parakeet takes no prompt, so a press heard on it follows none of the field's text, and says so.

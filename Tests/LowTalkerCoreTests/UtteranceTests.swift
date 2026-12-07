@@ -54,7 +54,7 @@ private final class Waiter: Sendable {
     @Test func audioBeyondACountWaitsForTheSpeechToPassIt() async throws {
         let waiter = Waiter()
         let utterance = Utterance { waiter.report($0) }
-        let heard = waiter.run { await utterance.audio(beyond: 1_600 + Utterance.hangover) }
+        let heard = waiter.run { await utterance.audio(beyond: 1_600 + Utterance.hangover, counting: .speech) }
         await utterance.append(Self.speech(1_600))
         // Speech that only reaches the count leaves the wait parked.
         try #require(await waiter.place() == .parked)
@@ -82,15 +82,15 @@ private final class Waiter: Sendable {
         for buffer in AudioClip(samples: loud + soft).chunks(of: 0.01) {
             await buffered.append(buffer)
         }
-        let fromWhole = (await whole.audio(beyond: 0)).samples
-        let fromBuffers = (await buffered.audio(beyond: 0)).samples
+        let fromWhole = (await whole.audio(beyond: 0, counting: .speech)).samples
+        let fromBuffers = (await buffered.audio(beyond: 0, counting: .speech)).samples
         #expect(fromWhole.count == 3_200 + Utterance.hangover)
         #expect(fromBuffers == fromWhole)
 
         let partway = Utterance()
         await partway.append(Self.speech(3_199))
         await partway.end()
-        #expect(await partway.audio(beyond: 0).samples.count == 3_199 + Utterance.hangover)
+        #expect(await partway.audio(beyond: 0, counting: .speech).samples.count == 3_199 + Utterance.hangover)
     }
 
     /// Quiet after speech is not more speech: the audio is what was spoken plus the
@@ -101,12 +101,12 @@ private final class Waiter: Sendable {
         let utterance = Utterance { waiter.report($0) }
         await utterance.append(Self.speech(1_600))
         await utterance.append(Self.quiet(16_000))
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, ended) = (handed.samples, handed.ended)
         #expect(samples.count == 1_600 + Utterance.hangover)
         #expect(samples.dropFirst(1_600).allSatisfy { $0 == 0.001 })
         #expect(!ended)
-        let more = waiter.run { await utterance.audio(beyond: 1_600 + Utterance.hangover) }
+        let more = waiter.run { await utterance.audio(beyond: 1_600 + Utterance.hangover, counting: .speech) }
         await utterance.append(Self.quiet(16_000))
         // Quiet leaves the wait parked: it has not grown the speech.
         try #require(await waiter.place() == .parked)
@@ -118,6 +118,34 @@ private final class Waiter: Sendable {
         #expect(over)
     }
 
+    /// A wait counting the audio that has arrived returns as more of the hangover arrives, where
+    /// one counting the speech stays parked; quiet past the hangover is let go, so it leaves
+    /// either parked until the end.
+    @Test func aWaitCountingWhatArrivedReturnsAsTheHangoverArrives() async throws {
+        let waiter = Waiter()
+        let utterance = Utterance { waiter.report($0) }
+        await utterance.append(Self.speech(1_600))
+        let heard = waiter.run { await utterance.audio(beyond: 1_600, counting: .arrived) }
+        try #require(await waiter.place() == .parked)
+        await utterance.append(Self.quiet(1_600))
+        try #require(await waiter.place() == .returned)
+        let handed = await heard.value
+        #expect(handed.arrived == 3_200)
+        #expect(handed.samples.count == 1_600 + Utterance.hangover)
+        #expect(!handed.ended)
+
+        let past = Waiter()
+        let rest = Utterance { past.report($0) }
+        await rest.append(Self.speech(1_600))
+        await rest.append(Self.quiet(Utterance.hangover))
+        let more = past.run { await rest.audio(beyond: 1_600 + Utterance.hangover, counting: .arrived) }
+        await rest.append(Self.quiet(16_000))
+        try #require(await past.place() == .parked)
+        await rest.end()
+        try #require(await past.place() == .returned)
+        #expect(await more.value.arrived == 1_600 + Utterance.hangover)
+    }
+
     /// Speech after quiet takes the quiet with it, but for what is past the hangover of
     /// the speech before and the lead-in of the speech after: a pause stays a pause,
     /// however long it ran, and no pass is handed more quiet than that.
@@ -126,7 +154,7 @@ private final class Waiter: Sendable {
         await utterance.append(Self.speech(1_600))
         await utterance.append(Self.quiet(16_000))
         await utterance.append(Self.speech(1_600))
-        let handed = await utterance.audio(beyond: 1_600 + Utterance.hangover)
+        let handed = await utterance.audio(beyond: 1_600 + Utterance.hangover, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         let pause = Utterance.hangover + Utterance.leadIn
         #expect(samples.count == 1_600 + pause + 1_600 + Utterance.hangover)
@@ -145,7 +173,7 @@ private final class Waiter: Sendable {
         for clip in audio.chunks(of: clipSeconds) {
             await utterance.append(clip)
         }
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         #expect(samples.count == Utterance.leadIn + 1_600 + Utterance.hangover)
         #expect(samples.prefix(Utterance.leadIn).allSatisfy { $0 == 0.001 })
@@ -172,7 +200,7 @@ private final class Waiter: Sendable {
     @Test func theEndWakesAWaitWithWhatArrived() async throws {
         let waiter = Waiter()
         let utterance = Utterance { waiter.report($0) }
-        let heard = waiter.run { await utterance.audio(beyond: 100_000) }
+        let heard = waiter.run { await utterance.audio(beyond: 100_000, counting: .speech) }
         await utterance.append(Self.speech(1_605))
         try #require(await waiter.place() == .parked)
         await utterance.end()
@@ -190,7 +218,7 @@ private final class Waiter: Sendable {
         let utterance = Utterance()
         await utterance.append(Self.quiet(32_000))
         await utterance.end()
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, ended) = (handed.samples, handed.ended)
         #expect(samples.isEmpty)
         #expect(ended)
@@ -202,7 +230,7 @@ private final class Waiter: Sendable {
     @Test func shortSpeechIsHandedOverWholeAtTheEnd() async throws {
         let waiter = Waiter()
         let utterance = Utterance { waiter.report($0) }
-        let heard = waiter.run { await utterance.audio(beyond: 16_000) }
+        let heard = waiter.run { await utterance.audio(beyond: 16_000, counting: .speech) }
         await utterance.append(Self.speech(6_400))
         await utterance.append(Self.quiet(1_600))
         try #require(await waiter.place() == .parked)
@@ -226,7 +254,7 @@ private final class Waiter: Sendable {
             continuation.finish()
         }
         try await utterance.fill(from: clips)
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, ended) = (handed.samples, handed.ended)
         #expect(Array(samples.prefix(1_600)) == Self.speech(1_000).samples + Array(repeating: 0.25, count: 600))
         #expect(samples.count == 1_600 + Utterance.hangover)
@@ -242,7 +270,7 @@ private final class Waiter: Sendable {
         // The continuation is held to the end: dropping it would finish the stream.
         let (never, feed) = AsyncStream<AudioClip>.makeStream()
         let filling = Task { try await utterance.fill(from: never) }
-        let heard = waiter.run { await utterance.audio(beyond: 100_000) }
+        let heard = waiter.run { await utterance.audio(beyond: 100_000, counting: .speech) }
         try #require(await waiter.place() == .parked)
         filling.cancel()
         // The fill ends the utterance once the cancel ends its iteration.
@@ -281,7 +309,7 @@ private final class Waiter: Sendable {
         await utterance.append(AudioClip(samples: Array(repeating: 0.5 * scale, count: 1_600)))
         await utterance.append(AudioClip(samples: Array(repeating: 0.04 * scale, count: 1_600)))
         await utterance.append(AudioClip(samples: Array(repeating: 0.03 * scale, count: 1_600)))
-        let samples = (await utterance.audio(beyond: 0)).samples
+        let samples = (await utterance.audio(beyond: 0, counting: .speech)).samples
         #expect(samples.count == Utterance.leadIn + 3_200 + Utterance.hangover)
     }
 
@@ -298,7 +326,7 @@ private final class Waiter: Sendable {
         await utterance.append(AudioClip(samples: (0..<16_000).map { $0.isMultiple(of: 2) ? opening : -opening }))
         await utterance.append(AudioClip(samples: Array(repeating: 0.03, count: 1_600)))
         for _ in 0..<60 { await utterance.append(room) }
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         #expect(samples.count == Utterance.leadIn + 1_600 + Utterance.hangover)
         // Let go: all of the room but the click's lead-in and hangover, and the lead-in of
@@ -310,7 +338,7 @@ private final class Waiter: Sendable {
         // The few samples the end cuts a frame short to are no tenth of a second, so no room reading.
         await utterance.append(AudioClip(samples: Array(repeating: 0.001, count: 5)))
         await utterance.end()
-        let ended = await utterance.audio(beyond: 0)
+        let ended = await utterance.audio(beyond: 0, counting: .speech)
         #expect(ended.samples.count == Utterance.leadIn + 1_600 + Utterance.hangover + Utterance.leadIn + 1_600 + Utterance.hangover)
         #expect(ended.timeline.quiet.room == 0.002)
     }
@@ -326,11 +354,11 @@ private final class Waiter: Sendable {
         await utterance.append(Self.speech(1_600))
         await utterance.append(Self.quiet(32_000))
         await utterance.append(Self.click)
-        #expect(await utterance.audio(beyond: 0).samples.count == 1_600 + Utterance.hangover)
+        #expect(await utterance.audio(beyond: 0, counting: .speech).samples.count == 1_600 + Utterance.hangover)
         await utterance.append(Self.quiet(32_000))
         await utterance.append(Self.speech(1_600))
         await utterance.end()
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         let pause = Utterance.hangover + Utterance.leadIn
         #expect(samples.count == 1_600 + pause + 1_600 + Utterance.hangover)
@@ -345,7 +373,7 @@ private final class Waiter: Sendable {
         await utterance.append(Self.quiet(1_600))
         await utterance.append(Self.speech(1_600))
         await utterance.end()
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         #expect(samples.count == 3 * 1_600 + Utterance.hangover)
         #expect(samples.prefix(480).allSatisfy { $0 == 0.4 })
@@ -381,7 +409,7 @@ private final class Waiter: Sendable {
         await utterance.append(Self.quiet(16_000))
         await utterance.append(AudioClip(samples: Array(repeating: 0.02, count: 16_000)))
         await utterance.end()
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         #expect(samples.count == Utterance.leadIn + 16_000 + Utterance.hangover)
         #expect(!samples.contains(0.4))
@@ -400,7 +428,7 @@ private final class Waiter: Sendable {
             continuation.finish()
         }
         try await utterance.fill(from: clips)
-        let samples = (await utterance.audio(beyond: 0)).samples
+        let samples = (await utterance.audio(beyond: 0, counting: .speech)).samples
         #expect(samples.count == Utterance.leadIn + 640 + 1_600 + Utterance.hangover)
     }
 
@@ -414,7 +442,7 @@ private final class Waiter: Sendable {
         await utterance.append(AudioClip(samples: Array(repeating: 0.05, count: 1_600)))
         await utterance.append(AudioClip(samples: Array(repeating: 0.02, count: 1_600)))
         await utterance.end()
-        let handed = await utterance.audio(beyond: 0)
+        let handed = await utterance.audio(beyond: 0, counting: .speech)
         let (samples, timeline) = (handed.samples, handed.timeline)
         #expect(samples.count == 4 * 1_600 + Utterance.hangover)
         #expect(timeline.quiet.transients == .none)

@@ -91,7 +91,7 @@ import WhisperKit
         let utterance = Utterance()
         for clip in clips { await utterance.append(clip) }
         await utterance.end()
-        let gate = await utterance.audio(beyond: 0).timeline.quiet
+        let gate = await utterance.audio(beyond: 0, counting: .speech).timeline.quiet
         #expect(gate.room == 0.002 && gate.refusedAsRoom == 60)
         let transcription = try await Self.hearing(AsyncStream { feed in
             for clip in clips { feed.yield(clip) }

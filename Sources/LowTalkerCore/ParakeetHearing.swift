@@ -39,6 +39,13 @@ struct ParakeetHearing: PassBookkeeping {
     /// before the audio that has arrived lets it, and confirms nothing a later pass must undo.
     var floor: Int { 0 }
 
+    /// The audio that has arrived: the TDT decoder hears a word's soft tail in the hangover's
+    /// quiet, which the silence standing in for it lacks. Read over that silence, the last word
+    /// of say/jargon, "talk", was "top" (low-engines-7ht.ox3). So each part of the hangover is
+    /// read as it arrives, and key-up waits for a pass only over what arrived after the last one
+    /// began.
+    var hears: Utterance.Extent { .arrived }
+
     /// [LAW:types-are-the-program] Nothing is repunctuated: a word is confirmed only once a
     /// committed word opens after it, so its punctuation is confirmed with it and no later
     /// pass reads it again.

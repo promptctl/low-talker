@@ -8,6 +8,9 @@ protocol PassBookkeeping: Sendable {
     /// The sample count the speech must exceed before a pass is worth starting while the
     /// utterance is still being spoken.
     var floor: Int { get }
+    /// How much of the speech the engine's reading depends on, which every count of the passes
+    /// is a count of.
+    var hears: Utterance.Extent { get }
     /// What is heard so far, with the passes the engine failed to read.
     func partial(unread: Partial.Unread?) -> Partial
 }
@@ -20,20 +23,21 @@ extension PassBookkeeping {
 }
 
 /// The passes an engine reads an utterance in: the bookkeeping the last pass it read left, how
-/// much speech that pass was handed, and the passes it failed to read since.
+/// much speech that pass heard, and the passes it failed to read since. Every count is of the
+/// speech as the engine hears it (`PassBookkeeping.hears`).
 ///
 /// [LAW:effects-at-boundaries] A value: a pass hands back the bookkeeping it leaves, and only one
 /// that was read is taken in. A pass that fails, or that the turns cancel and run again, starts
 /// from the same bookkeeping and advances nothing.
 struct Passes<Bookkeeping: PassBookkeeping> {
     private(set) var bookkeeping: Bookkeeping
-    /// Samples the latest pass read through.
+    /// Samples the latest pass heard.
     private(set) var heard = 0
     /// The passes the engine failed to read, none before the first.
     private(set) var missed: Missed?
 
-    /// [LAW:types-are-the-program] The samples the latest pass the engine failed to read had
-    /// been handed, and the passes it failed to read so far, which one miss sets together.
+    /// [LAW:types-are-the-program] The samples the latest pass the engine failed to read
+    /// heard, and the passes it failed to read so far, which one miss sets together.
     struct Missed {
         let through: Int
         let unread: Partial.Unread
@@ -46,7 +50,7 @@ struct Passes<Bookkeeping: PassBookkeeping> {
     /// The sample count the speech must exceed before the next pass is worth starting during
     /// the hold: new audio since the last pass, and past the bookkeeping's floor. A pass the
     /// engine failed to read leaves its audio to the next pass, which waits for more than that
-    /// one was handed, so the hold does not read the same failure again over the same audio.
+    /// one heard, so the hold does not read the same failure again over the same audio.
     /// Once the utterance has ended, any speech past `heard` is worth the last pass, however short.
     var passable: Int {
         max(heard, missed?.through ?? 0, bookkeeping.floor)
@@ -56,13 +60,13 @@ struct Passes<Bookkeeping: PassBookkeeping> {
         bookkeeping.partial(unread: missed?.unread)
     }
 
-    /// Takes in a pass handed `end` samples, which left `bookkeeping`.
+    /// Takes in a pass that heard `end` samples, which left `bookkeeping`.
     mutating func read(through end: Int, leaving bookkeeping: Bookkeeping) {
         self.bookkeeping = bookkeeping
         heard = end
     }
 
-    /// The engine failed to read a pass handed `end` samples, for `failure`. What the passes
+    /// The engine failed to read a pass that heard `end` samples, for `failure`. What the passes
     /// before it read stands, and the next pass reads this one's audio again with more after it.
     mutating func miss(through end: Int, for failure: TranscriptionFailure) {
         missed = Missed(through: end, unread: Partial.Unread(passes: (missed?.unread.passes ?? 0) + 1, latest: failure))
@@ -80,6 +84,11 @@ struct Passes<Bookkeeping: PassBookkeeping> {
     /// and the engine pads it out to its floor. So a tap-to-toggle "yes" is heard, not decoded as
     /// nothing, and a hold with nothing said in it is still no pass at all.
     ///
+    /// [LAW:no-ambient-temporal-coupling] What a pass heard is counted as its engine hears the
+    /// speech, so the transcript reads all of it however the passes fell: an engine that hears
+    /// the hangover's quiet is handed a pass over the quiet that arrived after its last pass,
+    /// key-up or not, and none reads its transcript from the silence that stood in for it.
+    ///
     /// A pass during the hold is speculative: the next one reads its audio again. So one the
     /// engine fails to read leaves the reading to the next, and the partial counts it. Only the
     /// last pass's failure, the transcript's own reading, fails the utterance, as does any pass
@@ -94,17 +103,18 @@ struct Passes<Bookkeeping: PassBookkeeping> {
         // A value, because an `async let` throws untyped.
         async let fed = Result { () async throws(TranscriptionFailure) in try await utterance.fill(from: audio) }
         var passes = Passes(start)
-        var speech = await utterance.audio(beyond: passes.passable)
-        while speech.samples.count > passes.heard {
+        let hears = start.hears
+        var speech = await utterance.audio(beyond: passes.passable, counting: hears)
+        while speech.count(hears) > passes.heard {
             do throws(TranscriptionFailure) {
-                passes.read(through: speech.samples.count, leaving: try await pass(speech, passes.bookkeeping))
+                passes.read(through: speech.count(hears), leaving: try await pass(speech, passes.bookkeeping))
             } catch {
                 if speech.ended || Task.isCancelled { throw error }
-                passes.miss(through: speech.samples.count, for: error)
+                passes.miss(through: speech.count(hears), for: error)
             }
             if speech.ended { break }
             partial(speech.timeline.place(passes.partial))
-            speech = await utterance.audio(beyond: passes.passable)
+            speech = await utterance.audio(beyond: passes.passable, counting: hears)
         }
         try await fed.get()
         // Timed from the audio's first sample, not from the quiet the utterance let go.
