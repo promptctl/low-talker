@@ -59,6 +59,10 @@ import Testing
     #expect(unit.speechVoices.map(\.name) == ["one"])
     try selection.set(voices[1].identifier, visible: true, default: voices[0].identifier)
     #expect(unit.speechVoices.map(\.name) == ["one", "two"])
+    try selection.setEnabled(false)
+    #expect(unit.speechVoices.isEmpty)
+    try SystemVoiceSelection(domain: domain).setEnabled(true)
+    #expect(unit.speechVoices.map(\.name) == ["one", "two"])
     let request = AVSpeechSynthesisProviderRequest(ssmlRepresentation: "<speak>Hello &amp; goodbye!</speak>", voice: unit.speechVoices[1])
     unit.synthesizeSpeechRequest(request)
     let render = unit.renderBlock
@@ -80,4 +84,58 @@ import Testing
     try selection.set(voices[0].identifier, visible: false, default: voices[0].identifier)
     try selection.set(voices[1].identifier, visible: false, default: voices[0].identifier)
     #expect(unit.speechVoices.isEmpty)
+}
+
+@Test func realtimePullCanExceedTheWholeRingAndRetryWithADifferentSize() throws {
+    let ring = try #require(SpeechRenderCreate(8, 2, 2))
+    defer { SpeechRenderDestroy(ring) }
+    let gen = SpeechRenderBegin(ring)
+    var flags: AudioUnitRenderActionFlags = []
+    func pull(_ count: UInt32) -> (OSStatus, [Float]) {
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: .init(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
+        let status = SpeechRenderPull(ring, false, &flags, count, &list)
+        return (status, Array(UnsafeBufferPointer(start: list.mBuffers.mData?.assumingMemoryBound(to: Float.self), count: Int(list.mBuffers.mDataByteSize) / 4)))
+    }
+    #expect(SpeechRenderWrite(ring, gen, [1, 2], 2))
+    #expect(SpeechRenderWrite(ring, gen, [3, 4], 2))
+    #expect(pull(8).0 == kAudioUnitErr_CannotDoInCurrentContext)
+    #expect(pull(2).1 == [1, 2])
+    #expect(SpeechRenderWrite(ring, gen, [5, 6], 2))
+    #expect(SpeechRenderWrite(ring, gen, [7, 8], 2))
+    SpeechRenderFinish(ring, gen)
+    #expect(pull(8).1 == [3, 4, 5, 6, 7, 8])
+    #expect(flags.contains(.offlineUnitRenderAction_Complete))
+}
+
+@Test func interruptedOrFailedAURequestsEndAndAnotherRequestCanStartCleanly() throws {
+    let voice = ProviderVoice(key: "normal", name: "Working") { .init(snapshot: Data()) }
+    let badVoice = ProviderVoice(key: "missing-cache", name: "Missing cache") { throw CocoaError(.fileReadNoSuchFile) }
+    let desc = AudioComponentDescription(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
+                                         componentManufacturer: 0x50724374, componentFlags: 0, componentFlagsMask: 0)
+    let unit = try SpeechUnit(componentDescription: desc, voices: { [voice, badVoice] }, load: { FakeSynthesizer(frames: 64) })
+    try unit.allocateRenderResources()
+    defer { unit.cancelSpeechRequest(); unit.deallocateRenderResources() }
+    let render = unit.renderBlock
+    func request(_ id: String) -> AVSpeechSynthesisProviderRequest {
+        .init(ssmlRepresentation: "<speak>Hello.</speak>", voice: .init(name: "Test", identifier: id, primaryLanguages: ["en-US"], supportedLanguages: ["en-US"]))
+    }
+    func pull() throws -> (Int, Bool) {
+        var flags: AudioUnitRenderActionFlags = [], time = AudioTimeStamp()
+        time.mFlags = .sampleTimeValid
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: .init(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
+        try #require(render(&flags, &time, 127, 0, &list, nil) == noErr)
+        return (Int(list.mBuffers.mDataByteSize), flags.contains(.offlineUnitRenderAction_Complete))
+    }
+    unit.synthesizeSpeechRequest(request(voice.identifier))
+    #expect(try pull().0 == 508)
+    unit.cancelSpeechRequest()
+    let stopped = try pull()
+    #expect(stopped.0 == 0 && stopped.1)
+    for id in ["unknown", badVoice.identifier] {
+        unit.synthesizeSpeechRequest(request(id))
+        let failed = try pull()
+        #expect(failed.0 == 0 && failed.1)
+    }
+    unit.synthesizeSpeechRequest(request(voice.identifier))
+    #expect(try pull().0 == 508)
 }

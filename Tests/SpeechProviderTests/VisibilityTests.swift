@@ -22,6 +22,12 @@ import Testing
     try app.set(voices[1].identifier, visible: false, default: voices[0].identifier)
     #expect(try provider.advertised(voices.reversed()).isEmpty)
     #expect(refreshes.withLock { $0 } == 3)
+    try app.setEnabled(false)
+    try app.setEnabled(false)
+    #expect(try SystemVoiceSelection(domain: domain).isEnabled() == false)
+    try app.setEnabled(true)
+    #expect(try provider.advertised(voices).isEmpty)
+    #expect(refreshes.withLock { $0 } == 5)
 }
 
 @Test func systemVoiceSetupNamesTheOSPaneAndHowToUseIt() {

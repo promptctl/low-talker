@@ -13,8 +13,10 @@ struct SpeechRender {
     _Atomic bool wantData, wantSpace, wantDrain;
     semaphore_t data, space, drain;
     uint32_t maximumPull, blockSize, blocks, offset;
+    uint32_t savedCount;
+    uint64_t savedGeneration;
     Slot *slots;
-    float *pcm, *scratch;
+    float *pcm, *scratch, *saved;
 };
 
 static void wake(_Atomic bool *waiting, semaphore_t semaphore) {
@@ -29,7 +31,8 @@ SpeechRender *SpeechRenderCreate(uint32_t maximumPull, uint32_t blockSize, uint3
     r->slots = calloc(blocks, sizeof(Slot));
     r->pcm = calloc((size_t)blockSize * blocks, sizeof(float));
     r->scratch = calloc(maximumPull, sizeof(float));
-    if (!r->slots || !r->pcm || !r->scratch ||
+    r->saved = calloc(maximumPull, sizeof(float));
+    if (!r->slots || !r->pcm || !r->scratch || !r->saved ||
         semaphore_create(mach_task_self(), &r->data, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS ||
         semaphore_create(mach_task_self(), &r->space, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS ||
         semaphore_create(mach_task_self(), &r->drain, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) {
@@ -42,7 +45,7 @@ void SpeechRenderDestroy(SpeechRender *r) {
     if (r->data) semaphore_destroy(mach_task_self(), r->data);
     if (r->space) semaphore_destroy(mach_task_self(), r->space);
     if (r->drain) semaphore_destroy(mach_task_self(), r->drain);
-    free(r->slots); free(r->pcm); free(r->scratch); free(r);
+    free(r->slots); free(r->pcm); free(r->scratch); free(r->saved); free(r);
 }
 
 uint64_t SpeechRenderBegin(SpeechRender *r) {
@@ -115,28 +118,14 @@ OSStatus SpeechRenderPull(SpeechRender *r, bool offline, AudioUnitRenderActionFl
     float *dst = buffer->mData ? buffer->mData : r->scratch;
     buffer->mData = dst;
     uint64_t gen = atomic_load(&r->generation);
-    uint32_t copied = 0;
-    *flags &= ~kAudioOfflineUnitRenderAction_Complete;
-    if (!offline) {
-        // A replacement can arrive with the ring full of cancelled PCM.
-        // Reclaim those slots so its producer can publish the new request.
-        uint64_t head = atomic_load(&r->read);
-        while (head < atomic_load(&r->write) && r->slots[head % r->blocks].generation < gen) {
-            consume(r, head++);
-        }
-        // A realtime host may discard the entire pull on error. Do not
-        // consume any part of its request unless it can be delivered.
-        uint32_t available = 0;
-        uint64_t first = atomic_load(&r->read), last = atomic_load(&r->write);
-        for (uint64_t i = first; i < last; i++) {
-            Slot slot = r->slots[i % r->blocks];
-            if (slot.generation == gen) available += slot.count - (i == first ? r->offset : 0);
-        }
-        if (available < count && atomic_load(&r->finished) < gen) {
-            buffer->mDataByteSize = 0;
-            return kAudioUnitErr_CannotDoInCurrentContext;
-        }
+    if (r->savedGeneration != gen) {
+        r->savedCount = 0;
+        r->savedGeneration = gen;
     }
+    uint32_t restored = r->savedCount < count ? r->savedCount : count;
+    memcpy(dst, r->saved, restored * sizeof(float));
+    uint32_t copied = restored;
+    *flags &= ~kAudioOfflineUnitRenderAction_Complete;
     while (copied < count) {
         if (gen != atomic_load(&r->generation)) { copied = 0; break; }
         uint64_t read = atomic_load(&r->read);
@@ -160,14 +149,23 @@ OSStatus SpeechRenderPull(SpeechRender *r, bool offline, AudioUnitRenderActionFl
         }
         // AUAudioUnit's renderingOffline contract permits a secondary producer
         // to wake an offline pull. Never park a realtime caller.
-        if (!offline) { buffer->mDataByteSize = 0; return kAudioUnitErr_CannotDoInCurrentContext; }
+        if (!offline) {
+            // Preserve this incomplete pull while releasing slots for the
+            // producer. A host can ask for more than the entire queued audio.
+            memcpy(r->saved, dst, copied * sizeof(float));
+            r->savedCount = copied;
+            buffer->mDataByteSize = 0;
+            return kAudioUnitErr_CannotDoInCurrentContext;
+        }
         atomic_store(&r->wantData, true);
         if (read == atomic_load(&r->write) && atomic_load(&r->finished) < gen && atomic_load(&r->generation) == gen)
             semaphore_wait(r->data);
         atomic_store(&r->wantData, false);
     }
     if (gen != atomic_load(&r->generation)) copied = 0;
-    if (copied < count || (atomic_load(&r->finished) >= gen && atomic_load(&r->read) == atomic_load(&r->write))) {
+    r->savedCount -= restored;
+    if (r->savedCount) memmove(r->saved, r->saved + restored, r->savedCount * sizeof(float));
+    if (copied < count || (!r->savedCount && atomic_load(&r->finished) >= gen && atomic_load(&r->read) == atomic_load(&r->write))) {
         *flags |= kAudioOfflineUnitRenderAction_Complete;
         memset(dst + copied, 0, (count - copied) * sizeof(float));
         if (gen == atomic_load(&r->generation)) {

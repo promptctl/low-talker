@@ -1,3 +1,4 @@
+import CExpat
 import Foundation
 
 struct Utterance {
@@ -9,47 +10,131 @@ struct Utterance {
     struct Part {
         var text: String
         let prosody: Prosody
+        var sentence: NSRange?
     }
     let parts: [Part]
 
+    /// Expat reports lexical UTF-8 spans even for an entity or a normalized
+    /// newline. Apple highlights UTF-16 offsets into the original SSML.
     init(ssml: String) throws {
-        let parser = XMLParser(data: Data(ssml.utf8))
-        parser.shouldResolveExternalEntities = false
-        parser.shouldProcessNamespaces = true
-        let reader = Reader()
-        parser.delegate = reader
-        guard !ssml.contains("<!DOCTYPE"), parser.parse(), reader.speak else { throw ProviderError.invalidSSML }
-        parts = reader.parts.filter { !$0.text.allSatisfy(\.isWhitespace) }
+        let bytes = Array(ssml.utf8)
+        guard bytes.count < Int(Int32.max), let parser = XML_ParserCreateNS("UTF-8", 31) else {
+            throw ProviderError.invalidSSML
+        }
+        defer { XML_ParserFree(parser) }
+        let reader = Reader(ssml, parser: parser)
+        XML_SetUserData(parser, Unmanaged.passUnretained(reader).toOpaque())
+        XML_SetStartDoctypeDeclHandler(parser) { context, _, _, _, _ in
+            let reader = Unmanaged<Reader>.fromOpaque(context!).takeUnretainedValue()
+            XML_StopParser(reader.parser, 0)
+        }
+        XML_SetElementHandler(parser, { context, name, attributes in
+            let reader = Unmanaged<Reader>.fromOpaque(context!).takeUnretainedValue()
+            var values: [String: String] = [:], index = 0
+            while let key = attributes?[index], let value = attributes?[index + 1] {
+                values[String(cString: key)] = String(cString: value)
+                index += 2
+            }
+            reader.start(Reader.localName(name!), attributes: values)
+        }, { context, name in
+            let reader = Unmanaged<Reader>.fromOpaque(context!).takeUnretainedValue()
+            reader.end(Reader.localName(name!))
+        })
+        XML_SetCharacterDataHandler(parser) { context, text, length in
+            guard let text, length > 0 else { return }
+            let reader = Unmanaged<Reader>.fromOpaque(context!).takeUnretainedValue()
+            let buffer = UnsafeRawBufferPointer(start: text, count: Int(length))
+            reader.characters(String(decoding: buffer, as: UTF8.self))
+        }
+        let status = bytes.withUnsafeBytes { XML_Parse(parser, $0.bindMemory(to: CChar.self).baseAddress, Int32($0.count), 1) }
+        guard status == XML_STATUS_OK, reader.speak else { throw ProviderError.invalidSSML }
+        parts = reader.paragraphs.flatMap(Self.sentences)
     }
 
-    private final class Reader: NSObject, XMLParserDelegate {
-        var parts: [Part] = [], stack: [Prosody] = []
-        var speak = false
-        private var boundary = true
+    private struct Run {
+        let text: String, prosody: Prosody, source: NSRange
+        func original(_ local: NSRange) -> NSRange {
+            guard text.utf16.count == source.length else { return source }
+            return NSRange(location: source.location + local.location, length: local.length)
+        }
+    }
 
-        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+    private static func sentences(_ runs: [Run]) -> [Part] {
+        let text = runs.map(\.text).joined()
+        let content = text as NSString
+        var parts: [Part] = [], runIndex = 0, runStart = 0
+        let nonSpace = CharacterSet.whitespacesAndNewlines.inverted
+        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .substringNotRequired]) { _, range, _, _ in
+            let span = NSRange(range, in: text)
+            let first = content.rangeOfCharacter(from: nonSpace, options: [], range: span)
+            guard first.location != NSNotFound else { return }
+            let last = content.rangeOfCharacter(from: nonSpace, options: .backwards, range: span)
+            let sentence = NSUnionRange(first, last), index = parts.count
+            var original: NSRange?
+            while runIndex < runs.count && runStart < NSMaxRange(sentence) {
+                let run = runs[runIndex], extent = NSRange(location: runStart, length: run.text.utf16.count)
+                let segment = NSIntersectionRange(sentence, extent)
+                if segment.length > 0 {
+                    let local = NSRange(location: segment.location - runStart, length: segment.length)
+                    let source = run.original(local)
+                    original = original.map { NSUnionRange($0, source) } ?? source
+                    let spoken = (run.text as NSString).substring(with: local)
+                    if parts.count > index && parts.last?.prosody == run.prosody { parts[parts.count - 1].text += spoken }
+                    else { parts.append(Part(text: spoken, prosody: run.prosody)) }
+                }
+                if NSMaxRange(extent) > NSMaxRange(sentence) { break }
+                runStart = NSMaxRange(extent)
+                runIndex += 1
+            }
+            if let original { parts[index].sentence = original }
+        }
+        return parts
+    }
+
+    private final class Reader {
+        let parser: XML_Parser
+        let offsets: [Int]
+        var paragraphs: [[Run]] = [], stack: [Prosody] = []
+        var speak = false, boundary = true
+        private var metadataDepth = 0
+
+        init(_ source: String, parser: XML_Parser) {
+            self.parser = parser
+            var map: [Int] = [], position = 0
+            map.reserveCapacity(source.utf8.count + 1)
+            for scalar in source.unicodeScalars {
+                map.append(contentsOf: repeatElement(position, count: scalar.utf8.count))
+                position += scalar.utf16.count
+            }
+            offsets = map + [position]
+        }
+
+        static func localName(_ pointer: UnsafePointer<CChar>) -> String {
+            String(String(cString: pointer).split(separator: "\u{1f}").last ?? "")
+        }
+        func start(_ name: String, attributes: [String: String]) {
+            if metadataDepth > 0 || name == "metadata" { metadataDepth += 1; return }
             if stack.isEmpty { speak = name == "speak" }
             var prosody = stack.last ?? Prosody()
             if name == "prosody" {
-                if let value = attributes["rate"] { prosody.rate *= Self.factor(value) }
+                if let value = attributes["rate"] { prosody.rate = min(4, max(0.25, prosody.rate * Self.factor(value))) }
                 prosody.pitch = attributes["pitch"] ?? prosody.pitch
                 prosody.volume = attributes["volume"] ?? prosody.volume
             }
-            if name == "p" || name == "s" { boundary = true }
+            if name == "s" || name == "p" { boundary = true }
             stack.append(prosody)
         }
-        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        func end(_ name: String) {
+            if metadataDepth > 0 { metadataDepth -= 1; return }
             _ = stack.popLast()
-            if name == "p" || name == "s" { boundary = true }
+            if name == "s" || name == "p" { boundary = true }
         }
-        func parser(_ parser: XMLParser, foundCharacters text: String) {
-            guard let prosody = stack.last else { return }
-            if !boundary, parts.last?.prosody == prosody { parts[parts.count - 1].text += text }
-            else { parts.append(Part(text: text, prosody: prosody)) }
-            boundary = false
-        }
-        func parser(_ parser: XMLParser, foundCDATA data: Data) {
-            if let text = String(data: data, encoding: .utf8) { self.parser(parser, foundCharacters: text) }
+        func characters(_ text: String) {
+            guard metadataDepth == 0, let prosody = stack.last else { return }
+            let start = Int(XML_GetCurrentByteIndex(parser)), end = start + Int(XML_GetCurrentByteCount(parser))
+            let source = NSRange(location: offsets[start], length: offsets[end] - offsets[start])
+            if boundary { paragraphs.append([]); boundary = false }
+            paragraphs[paragraphs.count - 1].append(Run(text: text, prosody: prosody, source: source))
         }
         private static func factor(_ value: String) -> Double {
             if value.hasSuffix("%"), let percentage = Double(value.dropLast()), percentage.isFinite, percentage > 0 {

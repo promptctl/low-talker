@@ -16,7 +16,9 @@ Each mode seeds the model with its own vocabulary, your own words and names, so 
 
 ## System voices
 
-Low Talker supplies offline Pocket TTS voices to system speech clients. Open **Voices…** from its menu to preview the installed voices and choose which appear in the OS voice list. The initial selection contains one voice. Turning every switch off hides all of them. Open Read & Speak from this window to choose the system voice and enable Speak selection (Option-Esc by default). macOS 15 calls this pane Spoken Content.
+Low Talker supplies offline Pocket TTS voices to system speech clients. Open **Voices…** from its menu to preview the installed voices and choose which appear in the OS voice list. The initial selection contains one voice. Turn off **Show LowTalker voices in the system voice list** to hide them all. Turning it on restores your individual choices. Open Read & Speak from this window to choose the system voice and enable Speak selection (Option-Esc by default). macOS 15 calls this pane Spoken Content.
+
+**Record a voice…** shows a short passage, counts down three seconds, and records up to ten seconds of reading. You can finish early, hear a preview, replace the take or delete the voice. A new recording starts hidden from the system list. Recording again keeps its switch setting. Audio and the encoded voice stay on the device.
 
 The iOS host embeds the same provider and offers the same voice switches. The simulator and unsigned device build targets are `ios-simulator` and `ios-device`. A device distribution goes through TestFlight and then the App Store with both bundle IDs provisioned for the voice App Group.
 

@@ -8,17 +8,14 @@ import Synchronization
 /// App-only playback. A voice can be auditioned while it is hidden from the OS.
 @MainActor final class Audition: ObservableObject {
     private var player: AVAudioPlayer?
-    private var model: Task<any Synthesizer, Error>?
     private var task: Task<Void, Never>?
 
     func stop() { task?.cancel(); player?.stop() }
     func play(_ voice: ProviderVoice, library: PocketSpeech, onError: @escaping (Error) -> Void) {
         stop()
-        let model = model ?? Task.detached { try library.synthesizer() as any Synthesizer }
-        self.model = model
         task = Task {
             do {
-                let synth = try await model.value
+                let synth = try await library.synthesizer()
                 let data = Mutex<[Int16]>([])
                 let conditioning = try await voice.load()
                 try await synth.synthesize(VoiceLevel.sentence, voice: conditioning, seed: VoiceLevel.seed) { frame in
@@ -47,7 +44,9 @@ public struct VoicesView: View {
     @State private var library: PocketSpeech?
     @State private var voices: [ProviderVoice] = []
     @State private var enabled: Set<String> = []
+    @State private var showSystemVoices = true
     @State private var error: String?
+    @State private var recording: RecordingChoice?
     @StateObject private var audition = Audition()
     @Environment(\.openURL) private var openURL
 
@@ -68,7 +67,20 @@ public struct VoicesView: View {
 
     public var body: some View {
         VStack(alignment: .leading) {
-            Text("Voices").font(.title).padding([.horizontal, .top])
+            HStack {
+                Text("Voices").font(.title)
+                Spacer()
+                Button("Record a voice…") { audition.stop(); recording = RecordingChoice(previous: nil) }
+                    .disabled(library == nil)
+            }
+            .padding([.horizontal, .top])
+            Toggle("Show LowTalker voices in the system voice list", isOn: Binding(
+                get: { showSystemVoices }, set: { flag in
+                    do { try preference.setEnabled(flag); showSystemVoices = flag; error = nil }
+                    catch { self.error = error.localizedDescription }
+                }))
+                .toggleStyle(.switch)
+                .padding(.horizontal)
             if let error { Text(error).foregroundStyle(.red).padding(.horizontal) }
             List(voices, id: \.identifier) { voice in
                 HStack {
@@ -88,7 +100,18 @@ public struct VoicesView: View {
                             } catch { self.error = error.localizedDescription }
                         }))
                     .toggleStyle(.switch)
+                    #if os(iOS)
+                    .labelsHidden()
+                    #endif
                     .accessibilityLabel("Show " + voice.name + " in system voices")
+                    .disabled(!showSystemVoices)
+                    if let id = voice.recordingID {
+                        Menu {
+                            Button("Record a new take…") { edit(id) }
+                            Button("Delete voice", role: .destructive) { remove(id, identifier: voice.identifier) }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("Manage " + voice.name)
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -103,16 +126,47 @@ public struct VoicesView: View {
             }
             .padding([.horizontal, .bottom])
         }
-        .onAppear {
-            do {
-                let library = try load()
-                let voices = try library.voices()
-                enabled = try preference.selected(default: ProviderVoice.defaultIdentifier(in: voices))
-                self.library = library
-                self.voices = voices
-                error = nil
-            } catch { self.error = "Couldn’t load voices. " + error.localizedDescription }
+        .sheet(item: $recording) { choice in
+            if let library {
+                RecordVoiceView(library: library, choice: choice) { made in
+                    reload()
+                    audition.play(made, library: library) { error = $0.localizedDescription }
+                }
+            }
         }
+        .onAppear { reload() }
         .onDisappear { audition.stop() }
+    }
+
+    private func edit(_ id: UUID) {
+        do {
+            guard let library, let previous = try library.recordings.get().sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
+            audition.stop()
+            recording = RecordingChoice(previous: previous)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func remove(_ id: UUID, identifier: String) {
+        do {
+            guard let library else { throw VoiceLibraryError.unavailable }
+            let store = try library.recordings.get()
+            guard let voice = try store.sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
+            audition.stop()
+            try store.remove(voice)
+            defer { AVSpeechSynthesisProviderVoice.updateSpeechVoices(); reload() }
+            try preference.set(identifier, visible: false, default: ProviderVoice.defaultIdentifier(in: voices))
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func reload() {
+        do {
+            showSystemVoices = try preference.isEnabled()
+            let library = try load()
+            let voices = try library.voices()
+            enabled = try preference.selected(default: ProviderVoice.defaultIdentifier(in: voices))
+            self.library = library
+            self.voices = voices
+            error = nil
+        } catch { self.error = "Couldn’t load voices. " + error.localizedDescription }
     }
 }
