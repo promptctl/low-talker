@@ -96,6 +96,7 @@ struct Utterance {
         let offsets: [Int]
         var paragraphs: [[Run]] = [], stack: [Prosody] = []
         var speak = false, boundary = true
+        private var metadataDepth = 0
 
         init(_ source: String, parser: XML_Parser) {
             self.parser = parser
@@ -112,6 +113,7 @@ struct Utterance {
             String(String(cString: pointer).split(separator: "\u{1f}").last ?? "")
         }
         func start(_ name: String, attributes: [String: String]) {
+            if metadataDepth > 0 || name == "metadata" { metadataDepth += 1; return }
             if stack.isEmpty { speak = name == "speak" }
             var prosody = stack.last ?? Prosody()
             if name == "prosody" {
@@ -123,11 +125,12 @@ struct Utterance {
             stack.append(prosody)
         }
         func end(_ name: String) {
+            if metadataDepth > 0 { metadataDepth -= 1; return }
             _ = stack.popLast()
             if name == "s" || name == "p" { boundary = true }
         }
         func characters(_ text: String) {
-            guard let prosody = stack.last else { return }
+            guard metadataDepth == 0, let prosody = stack.last else { return }
             let start = Int(XML_GetCurrentByteIndex(parser)), end = start + Int(XML_GetCurrentByteCount(parser))
             let source = NSRange(location: offsets[start], length: offsets[end] - offsets[start])
             if boundary { paragraphs.append([]); boundary = false }

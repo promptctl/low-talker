@@ -13,6 +13,10 @@ import Testing
             ["A &amp; 🐣.", "A &amp; 🐣.", "One!", "Two <prosody rate='50%'>slow</prosody> words."])
     #expect(parts.compactMap(\.sentence).prefix(2) == [NSRange(location: 10, length: 11), NSRange(location: 28, length: 11)])
     #expect(parts.first { $0.text == "slow" }?.prosody.rate == 0.5)
+    let metadata = "<speak><metadata><title>Private draft.</title></metadata>Read this.</speak>"
+    let spoken = try Utterance(ssml: metadata).parts
+    #expect(spoken.map(\.text) == ["Read this."])
+    #expect(spoken.compactMap(\.sentence) == [(metadata as NSString).range(of: "Read this.")])
     #expect(throws: ProviderError.invalidSSML) { try Utterance(ssml: "<!DOCTYPE speak><speak>Hi.</speak>") }
 }
 
