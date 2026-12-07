@@ -82,7 +82,10 @@ struct ParakeetReader: Sendable {
         start = try .start(network)
     }
 
-    /// The right context the engine reads with. Provisional, until measured.
+    /// The right context the engine reads with: 2.0 s, the least of 1.04, 1.6 and 2.0 s at which
+    /// no bench clip streamed a tenth of a second at a time lost or gained a word against its batch
+    /// read (`make parakeet-measure`). At 1.6 s librispeech/251 read "anyone" as "any one", and at
+    /// 1.04 s librispeech/777 lost "blood".
     static let rightContext = 25
 
     static let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "parakeet")

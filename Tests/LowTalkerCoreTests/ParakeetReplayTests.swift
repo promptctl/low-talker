@@ -20,9 +20,20 @@ struct BenchClip: Sendable, CustomTestStringConvertible {
         get throws { try String(contentsOf: repository.appending(path: "bench/\(name).txt"), encoding: .utf8) }
     }
 
-    /// Where the capture of this clip's read is kept: in the test bundle's fixtures, read from
-    /// the bundle, written to the source tree.
-    var fixture: String { "parakeet/\(name.replacing("/", with: "-")).json" }
+    /// The folder of the test bundle's fixtures the captures are kept in: read from the bundle,
+    /// written to the source tree.
+    static let captures = "Fixtures/parakeet"
+
+    /// The file in `captures` this clip's capture is kept in.
+    var capture: String { "\(name.replacing("/", with: "-")).json" }
+
+    /// The capture `make parakeet-capture` wrote for this clip, as the test bundle carries it.
+    var recorded: RecordedParakeet {
+        get throws {
+            let file = try #require(Bundle.module.url(forResource: capture, withExtension: nil, subdirectory: Self.captures), "no capture of \(name); run make parakeet-capture")
+            return try JSONDecoder().decode(RecordedParakeet.self, from: Data(contentsOf: file))
+        }
+    }
 
     /// The clips whose streamed reads doubled words at pass seams or lost their tail on the
     /// reader this one replaced (low-engines-7ht.ox3).
@@ -79,6 +90,36 @@ struct BenchClip: Sendable, CustomTestStringConvertible {
     }
 }
 
+/// parakeet-tdt-0.6b-v3's own answers over the clips whose streamed reads doubled words at pass
+/// seams or lost their tail (low-engines-7ht.ox3), replayed: streamed a tenth of a second at a
+/// time, each clip is read as the words its batch read hears, and every pass's confirmed words
+/// open the transcript.
+@Suite struct ParakeetReplayTests {
+    /// What the model reads in each clip in one pass over the whole of it.
+    static let batch = [
+        "say/meeting-request": " Please move the meeting to Thursday afternoon and send the updated agenda to everyone.",
+        "librispeech/2277-149896-0000": " He was in a fevered state of mind, owing to the blight his wife's action threatened to cast upon his entire future.",
+        "librispeech/777-126732-0070": " He was out of his mind with something he overheard about eating people's flesh and drinking blood. What's the good of talking like that?",
+    ]
+
+    @Test(arguments: BenchClip.captured)
+    func aStreamedReadHearsTheWordsTheBatchReadHears(_ clip: BenchClip) throws {
+        let recorded = try clip.recorded
+        let reader = try ParakeetReader(network: ReplayedParakeet(recorded), vocabulary: recorded.vocabulary, spotter: NoSpotter(), tokenizer: spotterTokenizer, rightContext: recorded.rightContext)
+        let samples = try clip.samples
+        let batch = try ParakeetSchedule.batch(samples, by: reader)
+        #expect(batch.text == Self.batch[clip.name])
+        let heard = try ParakeetSchedule.streamed(samples, by: reader)
+        let streamed = try #require(heard.last).transcript
+        #expect(streamed.words.map(\.text) == batch.words.map(\.text))
+        // A transcript opens with its own confirmed words, so confirmed words that only grow open
+        // the last one.
+        for (earlier, later) in zip(heard, heard.dropFirst()) {
+            #expect(later.confirmed.starts(with: earlier.confirmed))
+        }
+    }
+}
+
 /// The installed Parakeet model, loaded as the engine loads it, for the captures and the
 /// measurement that need its real answers.
 struct InstalledParakeet {
@@ -117,7 +158,8 @@ struct InstalledParakeet {
         let installed = try await InstalledParakeet.load()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try FileManager.default.createDirectory(at: repository.appending(path: "Tests/LowTalkerCoreTests/Fixtures/parakeet"), withIntermediateDirectories: true)
+        let captures = repository.appending(path: "Tests/LowTalkerCoreTests/\(BenchClip.captures)")
+        try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
         for clip in BenchClip.captured {
             let recording = RecordingParakeet(installed.network)
             let reader = try installed.reader(network: recording)
@@ -125,7 +167,7 @@ struct InstalledParakeet {
             _ = try ParakeetSchedule.batch(samples, by: reader)
             _ = try ParakeetSchedule.streamed(samples, by: reader)
             let recorded = try recording.recorded(model: InstalledParakeet.model.rawValue, revision: installed.revision, fixture: clip.name, rightContext: reader.rightContext, vocabulary: installed.vocabulary)
-            try encoder.encode(recorded).write(to: repository.appending(path: "Tests/LowTalkerCoreTests/Fixtures/\(clip.fixture)"))
+            try encoder.encode(recorded).write(to: captures.appending(path: clip.capture))
         }
     }
 }
