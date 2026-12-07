@@ -68,18 +68,21 @@ struct ParakeetReader: Sendable {
     let tokenizer: SpotterTokenizer
     /// Where every utterance's decode starts, read from the predictor once, at load.
     let start: TDTDecoding.Frontier
+    /// Frames of audio that has arrived a pass leaves after the decode it commits: the encoder
+    /// attends across its whole window, so a frame's features settle only once the speech after
+    /// it has been heard.
+    let rightContext: Int
 
-    init(network: any ParakeetNetwork, vocabulary: ParakeetVocabulary, spotter: any SpotterNetwork, tokenizer: SpotterTokenizer) throws {
+    init(network: any ParakeetNetwork, vocabulary: ParakeetVocabulary, spotter: any SpotterNetwork, tokenizer: SpotterTokenizer, rightContext: Int = Self.rightContext) throws {
         self.network = network
         self.vocabulary = vocabulary
         self.spotter = spotter
         self.tokenizer = tokenizer
+        self.rightContext = rightContext
         start = try .start(network)
     }
 
-    /// Frames of audio that has arrived a pass leaves after the decode it commits: the
-    /// encoder attends across its whole window, so a frame's features settle only once the
-    /// speech after it has been heard. Provisional, until measured.
+    /// The right context the engine reads with. Provisional, until measured.
     static let rightContext = 25
 
     static let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "parakeet")
@@ -87,14 +90,14 @@ struct ParakeetReader: Sendable {
     /// The frame a pass over `speech` commits its decode before: `rightContext` frames before
     /// the audio that has arrived, since the silence standing in for the rest is no speech any
     /// later pass hears the same; once the utterance has ended, all of it.
-    static func boundary(_ speech: Utterance.Speech) -> Int {
+    func boundary(_ speech: Utterance.Speech) -> Int {
         ParakeetWindow.frames(before: speech.ended ? speech.samples.count : speech.arrived - rightContext * ParakeetWindow.frameSamples)
     }
 
     /// `hearing` with a pass over `speech` taken in, searching it for `terms`.
     func read(_ speech: Utterance.Speech, from hearing: ParakeetHearing, spotting terms: [SpelledTerm]) throws(TranscriptionFailure) -> ParakeetHearing {
         let windows = ParakeetWindow.windows(of: speech.samples, from: hearing.settled / ParakeetWindow.frameSamples)
-        let boundary = Self.boundary(speech)
+        let boundary = self.boundary(speech)
         var facts = ParakeetPassFacts(samples: speech.samples.count, arrived: speech.arrived, windows: windows.count, resumed: hearing.frontier.frame, boundary: boundary)
         // Logged however the pass ends, so a pass the spotter or the reading fails still says
         // what the decode did.

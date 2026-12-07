@@ -56,7 +56,7 @@ INPUT_METHOD := $(PRODUCTS)/LowTalker Input Method.app
 INPUT_METHOD_ENTITLEMENTS := App/Generated/LowTalker-InputMethod.entitlements
 XCODE_RESOLVED_DIR := LowTalker.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 
-.PHONY: app package install run variants test test-watchdog model-tool sbom check-sbom check-licenses clean signing-identity gate-replay gate-replay-baseline gate-replay-measure
+.PHONY: app package install run variants test test-watchdog model-tool sbom check-sbom check-licenses clean signing-identity gate-replay gate-replay-baseline gate-replay-measure parakeet-capture parakeet-measure
 
 # Regeneration is unconditional: xcodegen is idempotent and sub-second, and a
 # timestamp rule cannot see removed sources or in-place rewrites of the project.
@@ -180,6 +180,22 @@ gate-replay-measure:
 	rm -f $(GATE_REPLAY)/measured.tsv
 	GATE_REPLAY_OUT="$(abspath $(GATE_REPLAY))/measured.tsv" GATE_REPLAY_ESC50="$(abspath $(GATE_REPLAY))/esc50" \
 		swift test --filter GateReplayTests
+
+# Parakeet's streamed reads on this Mac's installed model, which CI does not have.
+# `parakeet-capture` records the model's answers over the clips Tests/LowTalkerCoreTests/
+# Fixtures/parakeet holds, for the replay `make test` runs; run it after a change to what a
+# pass asks the network, and commit what it writes. `parakeet-measure` reads every bench clip
+# streamed against its batch read, at each right context measured and through the engine as
+# dictation hears it, into $(PARAKEET_MEASURE)/measured.tsv.
+PARAKEET_MEASURE := .build/parakeet-measure
+
+parakeet-capture:
+	PARAKEET_CAPTURE=1 swift test --filter ParakeetCaptureTests
+
+parakeet-measure:
+	mkdir -p $(PARAKEET_MEASURE)
+	rm -f $(PARAKEET_MEASURE)/measured.tsv
+	PARAKEET_MEASURE_OUT="$(abspath $(PARAKEET_MEASURE))/measured.tsv" swift test --filter ParakeetMeasureTests
 
 # What a release ships and under what license, as CycloneDX, read off the resolved
 # build: Package.resolved, the checkouts `swift build` resolves under .build, and the
