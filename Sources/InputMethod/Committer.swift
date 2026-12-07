@@ -44,14 +44,15 @@ public nonisolated final class Committer: Sendable {
     /// Where each insert's turn waits for the main actor, which a held Return also runs while
     /// it waits for the words to land.
     private let turns: MainTurns
-    /// Where each main-actor turn's end is said, once it has run.
-    private let told: @Sendable (Ended) -> Void
-    /// [LAW:no-shared-mutable-globals] Owned here and advanced only by `next`. Numbers the two
-    /// lines each request writes, an insert or a read, so the port's answer and the main actor's
-    /// end can be read together.
+    /// Where each main-actor turn's end is said, once it has run: an `Ended` of the request's kind.
+    private let told: @Sendable (any CustomStringConvertible & Sendable) -> Void
+    /// [LAW:no-shared-mutable-globals] Owned here and advanced only by `ask`. Numbers the two
+    /// lines each request writes, so the port's answer and the main actor's end can be read
+    /// together.
     private let requests = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(bound: Duration = standardBound, reading: Duration = standardReadBound, turns: MainTurns = MainTurns(), told: @escaping @Sendable (Ended) -> Void) {
+    public init(bound: Duration = standardBound, reading: Duration = standardReadBound, turns: MainTurns = MainTurns(),
+                told: @escaping @Sendable (any CustomStringConvertible & Sendable) -> Void) {
         self.bound = bound
         self.reading = reading
         self.turns = turns
@@ -59,27 +60,30 @@ public nonisolated final class Committer: Sendable {
     }
 
     /// Answers `request` within `bound`, from what the main actor does with it: `inFront` is
-    /// asked there for the cursor, and the words are committed there. Blocks the caller for
-    /// at most `bound`, so it belongs on a queue that is not the main one; on the main one it
-    /// would wait out its own turn, and it stops there instead. [LAW:no-silent-failure]
+    /// asked there for the cursor, and the words are committed there. [LAW:no-silent-failure]
     public func insert(_ request: InsertRequest, inFront: @escaping @MainActor @Sendable () -> InFront) -> Placed {
-        dispatchPrecondition(condition: .notOnQueue(.main))
-        let number = next()
-        let turn = Turn<InsertionAnswer>()
-        let asked = ContinuousClock.now
-        turns.push { [told] in
-            let waited = ContinuousClock.now - asked
-            let did = Self.place(request, turn: turn, inFront: inFront)
-            told(Ended(insert: number, waited: waited, did: did))
-        }
-        return Placed(insert: number, request: request, outcome: turn.wait(bound))
+        ask(request, within: bound) { turn in Self.place(request, turn: turn, inFront: inFront) }
     }
 
-    private func next() -> Int {
-        requests.withLock { count in
+    /// `request`'s turn on the main actor, run by `run`, whose end is told once it has run; and the
+    /// port's answer, once the main actor answers or `bound` passes. Blocks the caller for at most
+    /// `bound`, so it belongs on a queue that is not the main one; on the main one it would wait out
+    /// its own turn, and it stops there instead. [LAW:one-type-per-behavior] Every kind of request
+    /// is asked here.
+    private func ask<Request: PortRequest>(_ request: Request, within bound: Duration,
+                                           run: @escaping @MainActor @Sendable (Turn<Request>) -> Request.Did) -> Answered<Request> {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let number = requests.withLock { count in
             count += 1
             return count
         }
+        let turn = Turn<Request>()
+        let asked = ContinuousClock.now
+        turns.push { [told] in
+            let waited = ContinuousClock.now - asked
+            told(Ended<Request>(number: number, waited: waited, did: run(turn)))
+        }
+        return Answered(number: number, request: request, outcome: turn.wait(bound))
     }
 
     /// How long a read of the text before the cursor waits for the main actor: beneath the receive
@@ -92,24 +96,15 @@ public nonisolated final class Committer: Sendable {
     /// The text before the cursor `inFront` finds on the main actor, read within `reading`: what a
     /// dictation there would be fitted after, why the field cannot be read, or the refusal an insert
     /// there would get. A main actor that has not read it in time is answered `inputMethodIsBusy`,
-    /// and when it reaches the read after that it makes no call into any app. Blocks the caller for
-    /// at most `reading`, so it belongs on the insert port's queue, as `insert` does.
+    /// and when it reaches the read after that it makes no call into any app.
     public func textBefore(inFront: @escaping @MainActor @Sendable () -> InFront) -> Read {
-        dispatchPrecondition(condition: .notOnQueue(.main))
-        let number = next()
-        let turn = Turn<TextBefore>()
-        let asked = ContinuousClock.now
-        turns.push { [told] in
-            let waited = ContinuousClock.now - asked
-            told(Ended(read: number, waited: waited, did: Self.read(turn: turn, inFront: inFront)))
-        }
-        return Read(read: number, outcome: turn.wait(reading))
+        ask(TextBeforeRequest(), within: reading) { turn in Self.read(turn: turn, inFront: inFront) }
     }
 
     /// One read's turn on the main actor: claimed, then the field in front read - or let go at the
     /// claim when the port has already answered, making no call into any app.
     @MainActor
-    static func read(turn: Turn<TextBefore>, inFront: () -> InFront) -> Ended.Did {
+    static func read(turn: Turn<TextBeforeRequest>, inFront: () -> InFront) -> TextBeforeRequest.Did {
         guard turn.claim() else { return .letGo }
         let clock = ContinuousClock()
         let started = clock.now
@@ -132,7 +127,7 @@ public nonisolated final class Committer: Sendable {
     /// Deciding is choosing the cursor, reading its field and fitting the words to it, so a port
     /// that gives up while the field is read has the words committed nowhere.
     @MainActor
-    static func place(_ request: InsertRequest, turn: Turn<InsertionAnswer>, inFront: () -> InFront) -> Ended.Did {
+    static func place(_ request: InsertRequest, turn: Turn<InsertRequest>, inFront: () -> InFront) -> InsertRequest.Did {
         guard turn.claim() else { return .letGo }
         let clock = ContinuousClock()
         let started = clock.now
@@ -146,7 +141,7 @@ public nonisolated final class Committer: Sendable {
             return .refused(refusal, deciding: deciding, late: late)
         case .success(let (cursor, commit)):
             let characters = commit.text.count
-            guard turn.begin(.notYetTaken(characters: characters, into: cursor.application), seen: line) else {
+            guard turn.begin(InsertRequest.NotYetTaken(characters: characters, application: cursor.application), seen: line) else {
                 return .letGoAfterDeciding(deciding: deciding, seen: line)
             }
             let committed = clock.now
@@ -160,34 +155,51 @@ public nonisolated final class Committer: Sendable {
     }
 }
 
+/// One kind of request the insert port hands the main actor. [LAW:one-type-per-behavior] One
+/// handshake, `Turn`, and one pair of lines, `Answered` and `Ended`, serve every kind; the kind
+/// says what differs: what both lines call it, what the port answers, and what its turn did.
+public nonisolated protocol PortRequest: Sendable {
+    associatedtype Answer: PortAnswer
+    /// What the port answers when its wait runs out while the main actor is changing the field:
+    /// `Never` for a request that changes nothing, whose turn can begin no change.
+    associatedtype Underway: Equatable & Sendable
+    /// What the request's turn did on the main actor.
+    associatedtype Did: Equatable & Sendable & CustomStringConvertible
+    /// What both of the request's lines call it, before its number.
+    static var kind: String { get }
+    /// What the port's line says of the request after its number.
+    var asked: String { get }
+    static func answer(_ underway: Underway) -> Answer
+}
+
 /// One request's handshake between the port, which waits a bounded time, and the main actor,
-/// which may reach the request after that time is up: an insert, or a read of the field.
+/// which may reach the request after that time is up.
 ///
 /// [LAW:no-ambient-temporal-coupling] The order the two sides reach it in is a state with one
 /// owner, not a race: whichever moves first decides, and the other reads what it decided.
 /// The main actor claims the turn before any call into an app, and begins it before a change
-/// it makes there, an insert's commit; the port, its wait over, abandons it. A turn abandoned
-/// before it was claimed asks nothing of any app, and one abandoned before it began changes
-/// nothing there, so the refusal the port answered stays true.
-nonisolated final class Turn<Answer: PortAnswer>: Sendable {
+/// it makes there; the port, its wait over, abandons it. A turn abandoned before it was claimed
+/// asks nothing of any app, and one abandoned before it began changes nothing there, so the
+/// refusal the port answered stays true.
+nonisolated final class Turn<Request: PortRequest>: Sendable {
     /// How the port's wait ends, if it ends now.
     enum Outcome: Equatable, Sendable {
         /// The main actor had not finished deciding in time - had not reached the request at
         /// all, or was still deciding what is in front - so nothing was changed in any app and
         /// nothing will be.
         case busy(reached: Bool)
-        /// The main actor was making the request's change in the app when the wait ran out, and
-        /// this is what the port answers of it: an insert's words handed to the client.
-        case underway(Answer, seen: String)
+        /// The main actor was changing the field when the wait ran out.
+        case underway(Request.Underway, seen: String)
         /// The main actor answered in time.
-        case answered(Answer, seen: String)
+        case answered(Request.Answer, seen: String)
 
         /// What the port answers. [LAW:one-source-of-truth] Read off the outcome, never kept
         /// beside it.
-        var answer: Answer {
+        var answer: Request.Answer {
             switch self {
             case .busy: .refused(.inputMethodIsBusy)
-            case let .underway(answer, _), let .answered(answer, _): answer
+            case let .underway(underway, _): Request.answer(underway)
+            case let .answered(answer, _): answer
             }
         }
     }
@@ -215,7 +227,7 @@ nonisolated final class Turn<Answer: PortAnswer>: Sendable {
 
     /// The change is about to be made, answered `underway` if the wait ends while it is. False
     /// once the port has abandoned the turn, and then it is not made.
-    func begin(_ underway: Answer, seen: String) -> Bool {
+    func begin(_ underway: Request.Underway, seen: String) -> Bool {
         state.withLock { state in
             guard case .open(.busy(reached: true)) = state else { return false }
             state = .open(.underway(underway, seen: seen))
@@ -224,7 +236,7 @@ nonisolated final class Turn<Answer: PortAnswer>: Sendable {
     }
 
     /// The main actor's answer, which is late - true - when the port had already answered.
-    func answer(_ answer: Answer, seen: String) -> Bool {
+    func answer(_ answer: Request.Answer, seen: String) -> Bool {
         let late = state.withLock { state in
             if case .abandoned = state { return true }
             state = .open(.answered(answer, seen: seen))
@@ -249,50 +261,65 @@ nonisolated final class Turn<Answer: PortAnswer>: Sendable {
 
 /// What the port answered one request, and what it knew when it did: the line the insert port
 /// logs for every request. [LAW:nothing-unseen]
-public nonisolated struct Answered<Answer: PortAnswer>: Sendable, CustomStringConvertible {
-    typealias Outcome = Turn<Answer>.Outcome
+public nonisolated struct Answered<Request: PortRequest>: Sendable, CustomStringConvertible {
+    typealias Outcome = Turn<Request>.Outcome
 
-    /// The request, as its line names it.
-    let request: String
+    let number: Int
+    let request: Request
     let outcome: Outcome
 
-    public var answer: Answer { outcome.answer }
+    public var answer: Request.Answer { outcome.answer }
 
     /// A main actor that did not decide is said as not knowing, never as nothing in front.
     /// [LAW:no-silent-failure]
     public var description: String {
         let context = switch outcome {
-        case .busy(reached: false): "without knowing what is in front, since the main thread did not reach the \(Answer.request) in time"
+        case .busy(reached: false): "without knowing what is in front, since the main thread did not reach the \(Request.kind) in time"
         case .busy(reached: true): "without knowing what is in front, since the main thread was still deciding what is in front when time ran out"
         case let .underway(_, seen): "\(seen), still committing when time ran out"
         case let .answered(_, seen): seen
         }
-        return "\(request): \(answer), \(context)"
+        return "\(Request.kind) \(number) \(request.asked): \(answer), \(context)"
     }
 }
 
-public typealias Placed = Answered<InsertionAnswer>
-public typealias Read = Answered<TextBefore>
+public typealias Placed = Answered<InsertRequest>
+public typealias Read = Answered<TextBeforeRequest>
 
-extension Answered where Answer == InsertionAnswer {
-    nonisolated init(insert number: Int, request: InsertRequest, outcome: Outcome) {
-        self.init(request: "insert \(number) of \(counted(request.text.count + (request.takeBack?.restoring.count ?? 0), "character", "characters")) into \(request.destination)",
-                  outcome: outcome)
+/// What one request's turn did on the main actor and how long it waited for it: the line said
+/// once the turn has run, which is the only account of a commit that outlasted the port's answer,
+/// and of a read the port had stopped waiting for. [LAW:nothing-unseen]
+public nonisolated struct Ended<Request: PortRequest>: Sendable, CustomStringConvertible {
+    let number: Int
+    /// From the port's ask to the main actor reaching the turn: time spent behind whatever
+    /// held the main actor, another insert's commit included.
+    let waited: Duration
+    let did: Request.Did
+
+    public var description: String {
+        "\(Request.kind) \(number) on the main thread, reached after \(milliseconds(waited)): \(did)"
     }
 }
 
-extension Answered where Answer == TextBefore {
-    nonisolated init(read number: Int, outcome: Outcome) {
-        self.init(request: "read \(number) of the text before the cursor", outcome: outcome)
-    }
-}
+nonisolated extension InsertRequest: PortRequest {
+    public static let kind = "insert"
 
-/// What one request's turn did on the main actor, how long it waited for it, and how long it
-/// held it: the line said once the turn has run, which is the only account of a commit that
-/// outlasted the port's answer, and of a read the port had stopped waiting for.
-/// [LAW:nothing-unseen]
-public nonisolated struct Ended: Sendable, CustomStringConvertible {
-    enum Did: Equatable, Sendable {
+    public var asked: String {
+        "of \(counted(text.count + (takeBack?.restoring.count ?? 0), "character", "characters")) into \(destination)"
+    }
+
+    /// The words, handed to the client, that it had not taken when the port's wait ran out.
+    public struct NotYetTaken: Equatable, Sendable {
+        let characters: Int
+        let application: String
+    }
+
+    public static func answer(_ underway: NotYetTaken) -> InsertionAnswer {
+        .notYetTaken(characters: underway.characters, into: underway.application)
+    }
+
+    /// What an insert's turn did on the main actor, and how long it held it.
+    public enum Did: Equatable, Sendable, CustomStringConvertible {
         /// Reached after the port answered: no call was made into any app.
         case letGo
         /// The port answered while the cursor was being decided, so nothing was committed.
@@ -301,46 +328,55 @@ public nonisolated struct Ended: Sendable, CustomStringConvertible {
         /// `placement` says how the words went in: the characters they took the place of, how they
         /// were fitted and where the text before them came from, or why the field could not be read.
         case committed(characters: Int, into: String, placement: Commit.Placement, deciding: Duration, committing: Duration, late: Bool)
-        /// A read's answer, the time spent deciding what is in front and reading its field included.
-        case read(TextBefore, deciding: Duration, late: Bool)
-    }
 
-    /// The request, as both its lines name it.
-    let request: String
-    /// From the port's ask to the main actor reaching the turn: time spent behind whatever
-    /// held the main actor, another insert's commit included.
-    let waited: Duration
-    let did: Did
-
-    init(insert number: Int, waited: Duration, did: Did) {
-        (request, self.waited, self.did) = ("\(InsertionAnswer.request) \(number)", waited, did)
-    }
-
-    init(read number: Int, waited: Duration, did: Did) {
-        (request, self.waited, self.did) = ("\(TextBefore.request) \(number)", waited, did)
-    }
-
-    public var description: String {
-        let main = "\(request) on the main thread, reached after \(Self.ms(waited))"
-        let afterBusy = ", after the port had answered that the input method is busy"
-        return switch did {
-        case .letGo:
-            "\(main): let go before any call into an app, since the port had already answered that the input method is busy"
-        case let .letGoAfterDeciding(deciding, seen):
-            "\(main): let go after \(Self.ms(deciding)) deciding \(seen), since the port had already answered that the input method is busy; nothing was committed"
-        case let .refused(refusal, deciding, late):
-            "\(main): refused \(refusal.rawValue) after \(Self.ms(deciding)) deciding" + (late ? afterBusy : "")
-        case let .committed(characters, application, placement, deciding, committing, late):
-            "\(main): \(Self.ms(deciding)) deciding, then \(Self.ms(committing)) committing \(counted(characters, "character", "characters")) into \(application)"
-                + (placement.replaced.map { " in place of \(counted($0.count, "character", "characters"))" } ?? "") + ", \(placement)"
-                + (late ? ", finishing after the port had answered that they were not yet taken" : "")
-        case let .read(answer, deciding, late):
-            "\(main): \(answer) after \(Self.ms(deciding)) deciding" + (late ? afterBusy : "")
+        public var description: String {
+            switch self {
+            case .letGo:
+                letGoBeforeAnyCall
+            case let .letGoAfterDeciding(deciding, seen):
+                "let go after \(milliseconds(deciding)) deciding \(seen), since the port had already answered that the input method is busy; nothing was committed"
+            case let .refused(refusal, deciding, late):
+                "refused \(refusal.rawValue) after \(milliseconds(deciding)) deciding" + (late ? afterBusy : "")
+            case let .committed(characters, application, placement, deciding, committing, late):
+                "\(milliseconds(deciding)) deciding, then \(milliseconds(committing)) committing \(counted(characters, "character", "characters")) into \(application)"
+                    + (placement.replaced.map { " in place of \(counted($0.count, "character", "characters"))" } ?? "") + ", \(placement)"
+                    + (late ? ", finishing after the port had answered that they were not yet taken" : "")
+            }
         }
     }
+}
 
-    /// Spelled the same in every locale, so a line reads the same on every Mac.
-    private static func ms(_ duration: Duration) -> String {
-        String(format: "%.1f ms", Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15)
+/// The app's asking for the text before the cursor, which carries nothing beside the asking.
+public nonisolated struct TextBeforeRequest: PortRequest {
+    public static let kind = "read"
+
+    public var asked: String { "of the text before the cursor" }
+
+    /// A read changes nothing in the field, so its turn begins no change.
+    public static func answer(_ underway: Never) -> TextBefore {
+        switch underway {}
     }
+
+    /// What a read's turn did on the main actor.
+    public enum Did: Equatable, Sendable, CustomStringConvertible {
+        /// Reached after the port answered: no call was made into any app.
+        case letGo
+        /// The read's answer, the time spent deciding what is in front and reading its field included.
+        case read(TextBefore, deciding: Duration, late: Bool)
+
+        public var description: String {
+            switch self {
+            case .letGo: letGoBeforeAnyCall
+            case let .read(answer, deciding, late): "\(answer) after \(milliseconds(deciding)) deciding" + (late ? afterBusy : "")
+            }
+        }
+    }
+}
+
+private nonisolated let letGoBeforeAnyCall = "let go before any call into an app, since the port had already answered that the input method is busy"
+private nonisolated let afterBusy = ", after the port had answered that the input method is busy"
+
+/// Spelled the same in every locale, so a line reads the same on every Mac.
+private nonisolated func milliseconds(_ duration: Duration) -> String {
+    String(format: "%.1f ms", Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15)
 }

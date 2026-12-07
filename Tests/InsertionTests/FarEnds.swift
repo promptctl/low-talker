@@ -7,11 +7,10 @@ import Security
 import TestProbes
 import Testing
 
-/// The real port, answering as the input method would, on `queue`: admitting `senders`, saying
-/// `build` to a greeting, telling `told` what nobody asked of it, and answering a read with
-/// `textBefore` and an insert with `answer`. A case names the parts it is about and takes the
-/// rest. [LAW:locality-or-seam] Every input method's port in the suite is made here, so a message
-/// the port comes to answer is added here once.
+/// The real port, answering as this build's input method would, on `queue`: admitting `senders`,
+/// saying `build` to a greeting, telling `told` what nobody asked of it, and answering a read with
+/// `textBefore` and an insert with `answer`. A case names the parts it is about and takes the rest;
+/// one playing an earlier build or a broken end hands the port its own raw handler instead.
 ///
 /// A queue and not the test's own thread, because the real port lives across a process
 /// boundary and a port serviced by the sender's own thread cannot show what that costs: a

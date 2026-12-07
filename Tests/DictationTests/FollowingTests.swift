@@ -20,9 +20,8 @@ import TestProbes
         let report = await rig.pressReport()
         _ = try report.outcome.get()
         #expect(engine.followed == ["Thanks for the notes, and "])
-        #expect(report.opened?.following?.before == .read(field: 26, held: 0))
-        #expect(report.opened?.following?.followed == 26)
-        #expect(report.record.contains("followed 26 of the 26 characters before its words, the field answering "))
+        #expect(report.opened?.following?.before == .read(field: 26, held: 0, followed: 26))
+        #expect(report.record.contains("followed 26 of the 26 characters before its words, its engine there "))
         #expect(!report.record.contains("Thanks"))
     }
 
@@ -48,7 +47,7 @@ import TestProbes
         let report = await rig.pressReport()
         _ = try report.outcome.get()
         #expect(engine.followed == [""])
-        #expect(report.record.contains("followed nothing before its words, because the field cannot be read: it gives no document access, the field answering "))
+        #expect(report.record.contains("followed nothing before its words, because the field cannot be read: it gives no document access, its engine there "))
     }
 
     /// A field the input method refuses an insert into, it refuses to read, so the press follows
@@ -73,8 +72,7 @@ import TestProbes
         rig.inputMethod.typing("Dear Sam.")
         rig.hold()
         let report = await rig.pressReport()
-        #expect(report.opened?.following?.before == .read(field: 9, held: 0))
-        #expect(report.opened?.following?.followed == 0)
+        #expect(report.opened?.following?.before == .read(field: 9, held: 0, followed: 0))
     }
 
     /// What the engine is told is in the record however the decode ends.
@@ -85,7 +83,20 @@ import TestProbes
         rig.hold()
         let report = await rig.pressReport()
         guard case .failed = report.outcome else { Issue.record("\(report.outcome)"); return }
-        #expect(report.opened?.following?.followed == 9)
+        #expect(report.opened?.following?.before == .read(field: 9, held: 0, followed: 9))
+    }
+
+    /// A field read before the engine refused the vocabulary is still in the record, which says the
+    /// engine was told none of it, apart from a press whose field was never read.
+    @Test func aPressWhoseVocabularyIsRefusedSaysWhatItReadAndThatNoneWasTold() async throws {
+        let engine = FakeTranscriber(refusing: { _ throws(VocabularyError) in throw .tooLong(tokens: 2, limit: 1) }) { _ in Transcript(typed: "hello") }
+        let rig = try await Rig(hearing: engine)
+        rig.inputMethod.typing("Dear Sam.")
+        rig.hold()
+        let report = await rig.pressReport()
+        guard case .failed = report.outcome else { Issue.record("\(report.outcome)"); return }
+        #expect(report.opened?.following?.before == .read(field: 9, held: 0, followed: nil))
+        #expect(report.record.contains("followed none of the 9 characters before its words, as the engine was not told them, its engine there "))
     }
 
     /// Words held for want of a cursor go in ahead of the next press's own, so that press follows
@@ -102,7 +113,7 @@ import TestProbes
         let report = await rig.pressReport()
         _ = try report.outcome.get()
         #expect(engine.followed.last == "Dear Sam. hello there")
-        #expect(report.record.contains("followed 21 of the 21 characters before its words, 11 of them held, the field answering "))
+        #expect(report.record.contains("followed 21 of the 21 characters before its words, 11 of them held, its engine there "))
         #expect(rig.inputMethod.field == "Dear Sam. hello there and more")
     }
 

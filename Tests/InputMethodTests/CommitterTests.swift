@@ -24,7 +24,7 @@ import Testing
     @Test func wordsCommittedInTimeAreAnsweredInsertedWithTheirCount() throws {
         let field = FakeTextInputClient()
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(Self.request, turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
@@ -42,7 +42,7 @@ import Testing
     @Test func wordsAtAReadableCaretAreFittedToTheTextAroundIt() throws {
         let field = FakeTextInputClient(holding: "Dear Sam.")
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(InsertRequest(" hello there.", into: .cursorInFront), turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
@@ -62,7 +62,7 @@ import Testing
         let field = FakeTextInputClient(holding: "Call me tomorrow, please")
         field.select(NSRange(location: 8, length: 8))
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(InsertRequest(" today.", into: .cursorInFront), turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
@@ -84,11 +84,11 @@ import Testing
         let field = FakeTextInputClient(profile, holding: "Call me tomorrow, please")
         field.select(NSRange(location: 8, length: 8))
         let cursor = try field.cursor()
-        let dictation = Turn<InsertionAnswer>()
+        let dictation = Turn<InsertRequest>()
         _ = Committer.place(InsertRequest(" today.", into: .cursorInFront), turn: dictation, inFront: { InFront.seen(.success(cursor)) })
         guard case .answered(.inserted(_, _, let landed?, let replaced?), _) = dictation.wait(.zero) else { Issue.record("not inserted"); return }
 
-        let takeBack = Turn<InsertionAnswer>()
+        let takeBack = Turn<InsertRequest>()
         _ = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: landed, restoring: replaced)!), turn: takeBack,
                             inFront: { InFront.seen(.success(cursor)) })
 
@@ -102,7 +102,7 @@ import Testing
     @Test func aClientThatCannotBeReadTakesTheWordsUnfitted() throws {
         let field = FakeTextInputClient(.documentAccessWithoutSelection, holding: "say")
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(InsertRequest(" hello.", into: .cursorInFront), turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
@@ -120,7 +120,7 @@ import Testing
     @Test func whatATakeBackLeavesIsFittedWhereTheWordsWere() throws {
         let field = FakeTextInputClient(holding: "Done. Earlier words and mine")
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(InsertRequest(" earlier words", into: .app(cursor.application), takeBack: .init(replacing: " Earlier words and mine")!), turn: turn,
                                   inFront: { InFront.seen(.success(cursor)) })
@@ -136,13 +136,13 @@ import Testing
     /// Each of `requests` placed through `cursor` in turn, as a press's commits, or successive
     /// presses', reach it.
     @MainActor
-    private static func place(_ requests: [InsertRequest], into cursor: Client) -> [Ended.Did] {
+    private static func place(_ requests: [InsertRequest], into cursor: Client) -> [InsertRequest.Did] {
         requests.map { Committer.place($0, turn: Turn(), inFront: { InFront.seen(.success(cursor)) }) }
     }
 
     /// Where the text before a commit's words was taken from, or nil for anything but a commit
     /// into a field that was read.
-    private static func before(_ did: Ended.Did) -> Commit.Before? {
+    private static func before(_ did: InsertRequest.Did) -> Commit.Before? {
         guard case .committed(_, _, .fitted(let fitted), _, _, _) = did else { return nil }
         return fitted.before
     }
@@ -211,7 +211,7 @@ import Testing
 
     /// " hello" dictated after "say", then taken back, into a field of `profile`.
     @MainActor
-    private static func takingBackWhatWasJustSaid(into profile: ClientProfile) throws -> (field: FakeTextInputClient, did: [Ended.Did]) {
+    private static func takingBackWhatWasJustSaid(into profile: ClientProfile) throws -> (field: FakeTextInputClient, did: [InsertRequest.Did]) {
         let field = FakeTextInputClient(profile, holding: "say")
         let cursor = try field.cursor()
         let did = place([InsertRequest(" hello", into: .cursorInFront), InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "hello")!)],
@@ -269,7 +269,7 @@ import Testing
     @Test func aTakeBackOfWordsTheFieldDoesNotHoldIsAnsweredRefused() throws {
         let field = FakeTextInputClient(holding: "say goodbye")
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "hello")!), turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
@@ -280,7 +280,7 @@ import Testing
 
     @MainActor
     @Test func aRefusalIsAnsweredAndNothingIsCommitted() {
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(Self.request, turn: turn, inFront: { InFront.seen(.failure(.noTextFieldHasFocus)) })
 
@@ -295,7 +295,7 @@ import Testing
     @Test func anInsertGivenUpBeforeItIsReachedAsksNoApp() throws {
         let field = FakeTextInputClient()
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
         var decided = 0
 
         #expect(turn.wait(.zero) == .busy(reached: false))
@@ -315,7 +315,7 @@ import Testing
     @Test func anInsertGivenUpWhileDecidingIsNotCommitted() throws {
         let field = FakeTextInputClient()
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
         var answered: Placed.Outcome?
 
         let did = Committer.place(Self.request, turn: turn, inFront: {
@@ -331,7 +331,7 @@ import Testing
     /// A refusal decided after the port gave up is still said, and said as late.
     @MainActor
     @Test func aRefusalDecidedAfterThePortGaveUpIsLate() {
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
 
         let did = Committer.place(Self.request, turn: turn, inFront: {
             _ = turn.wait(.zero)
@@ -347,13 +347,14 @@ import Testing
     @Test func aCommitOutlastingThePortsWaitIsNotYetTakenAndFinishesOnce() throws {
         let field = FakeTextInputClient()
         let cursor = try field.cursor()
-        let turn = Turn<InsertionAnswer>()
+        let turn = Turn<InsertRequest>()
         var answered: Placed.Outcome?
         field.duringInsert = { answered = turn.wait(.zero) }
 
         let did = Committer.place(Self.request, turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
-        #expect(answered == .underway(.notYetTaken(characters: 7, into: cursor.application), seen: Self.seenLine))
+        #expect(answered == .underway(InsertRequest.NotYetTaken(characters: 7, application: cursor.application), seen: Self.seenLine))
+        #expect(answered?.answer == .notYetTaken(characters: 7, into: cursor.application))
         #expect(field.text == "🫠 hello")
         guard case .committed(7, cursor.application, _, _, _, late: true) = did else { Issue.record("\(did)"); return }
     }
@@ -363,8 +364,8 @@ import Testing
     @Test func insertsThroughTheMainActorAreAnsweredAndLandInOrder() async throws {
         let field = FakeTextInputClient()
         let cursor = try await field.cursor()
-        let ends = OSAllocatedUnfairLock(initialState: [Ended]())
-        let committer = Committer(bound: .seconds(20)) { ended in ends.withLock { $0.append(ended) } }
+        let ends = Ends()
+        let committer = Committer(bound: .seconds(20), told: ends.tell)
 
         let answers = await onAThreadOfItsOwn {
             ["one", "two", "three"].map { word in
@@ -374,8 +375,8 @@ import Testing
 
         #expect(answers == ["One", " two", " three"].map { .inserted(characters: $0.count, into: "com.example.editor", landed: $0, replaced: "") })
         #expect(await field.text == "One two three")
-        let said = ends.withLock { $0 }
-        #expect(said.map(\.request) == ["insert 1", "insert 2", "insert 3"])
+        let said = try ends.said(InsertRequest.self)
+        #expect(said.map(\.number) == [1, 2, 3])
         #expect(said.allSatisfy { if case .committed(_, _, _, _, _, late: false) = $0.did { true } else { false } })
     }
 
@@ -386,8 +387,8 @@ import Testing
         let field = FakeTextInputClient()
         let cursor = try await field.cursor()
         let decided = OSAllocatedUnfairLock(initialState: 0)
-        let ends = OSAllocatedUnfairLock(initialState: [Ended]())
-        let committer = Committer(bound: .milliseconds(50)) { ended in ends.withLock { $0.append(ended) } }
+        let ends = Ends()
+        let committer = Committer(bound: .milliseconds(50), told: ends.tell)
         let held = DispatchSemaphore(value: 0)
         let released = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
@@ -407,7 +408,7 @@ import Testing
 
         #expect(placed.outcome == .busy(reached: false))
         #expect(placed.answer == .refused(.inputMethodIsBusy))
-        let said = ends.withLock { $0 }
+        let said = try ends.said(InsertRequest.self)
         #expect(said.map(\.did) == [.letGo])
         #expect(said.allSatisfy { $0.waited >= .milliseconds(50) })
         #expect(decided.withLock { $0 } == 0)
@@ -420,16 +421,16 @@ import Testing
         let field = FakeTextInputClient(holding: "Dear Sam. Hello")
         await field.select(NSRange(location: 10, length: 5))
         let cursor = try await field.cursor()
-        let ends = OSAllocatedUnfairLock(initialState: [Ended]())
-        let committer = Committer(reading: .seconds(20)) { ended in ends.withLock { $0.append(ended) } }
+        let ends = Ends()
+        let committer = Committer(reading: .seconds(20), told: ends.tell)
 
         let read = await onAThreadOfItsOwn { committer.textBefore { InFront.seen(.success(cursor)) } }
         await MainActor.run {}
 
         #expect(read.answer == .read("Dear Sam. "))
         #expect(read.description == "read 1 of the text before the cursor: read 10 units, \(Self.seenLine)")
-        let said = ends.withLock { $0 }
-        #expect(said.map(\.request) == ["read 1"])
+        let said = try ends.said(TextBeforeRequest.self)
+        #expect(said.map(\.number) == [1])
         guard case .read(.read("Dear Sam. "), _, late: false) = said.first?.did else { Issue.record("\(said)"); return }
         #expect(await field.text == "Dear Sam. Hello")
     }
@@ -443,10 +444,10 @@ import Testing
 
     /// While something else holds the main queue, the port answers busy at the read's bound, and the
     /// main actor, reaching the read after that, asks no app and says it let the read go.
-    @Test func aReadTheMainActorDoesNotReachInTimeIsBusyAndAsksNoApp() async {
+    @Test func aReadTheMainActorDoesNotReachInTimeIsBusyAndAsksNoApp() async throws {
         let decided = OSAllocatedUnfairLock(initialState: 0)
-        let ends = OSAllocatedUnfairLock(initialState: [Ended]())
-        let committer = Committer(reading: .milliseconds(50)) { ended in ends.withLock { $0.append(ended) } }
+        let ends = Ends()
+        let committer = Committer(reading: .milliseconds(50), told: ends.tell)
         let held = DispatchSemaphore(value: 0)
         let released = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
@@ -466,7 +467,7 @@ import Testing
 
         #expect(read.answer == .refused(.inputMethodIsBusy))
         #expect(read.description == "read 1 of the text before the cursor: refused inputMethodIsBusy, without knowing what is in front, since the main thread did not reach the read in time")
-        #expect(ends.withLock { $0 }.map(\.did) == [.letGo])
+        #expect(try ends.said(TextBeforeRequest.self).map(\.did) == [.letGo])
         #expect(decided.withLock { $0 } == 0)
     }
 
@@ -556,7 +557,7 @@ import Testing
 
     /// The port's line for each way its wait can end, numbered as the main actor's line is.
     @Test func thePortsLineSaysWhatItKnewWhenItAnswered() {
-        func line(_ outcome: Placed.Outcome) -> String { Placed(insert: 4, request: Self.request, outcome: outcome).description }
+        func line(_ outcome: Placed.Outcome) -> String { Placed(number: 4, request: Self.request, outcome: outcome).description }
         let head = "insert 4 of 7 characters into the cursor in front: "
 
         let inserted = InsertionAnswer.inserted(characters: 7, into: "com.apple.TextEdit", landed: "🫠 Hello", replaced: "")
@@ -564,19 +565,19 @@ import Testing
         let busy = InsertionAnswer.refused(.inputMethodIsBusy)
 
         #expect(line(.answered(inserted, seen: Self.seenLine)) == head + "\(inserted), " + Self.seenLine)
-        #expect(line(.underway(.notYetTaken(characters: 7, into: "com.apple.TextEdit"), seen: Self.seenLine))
+        #expect(line(.underway(InsertRequest.NotYetTaken(characters: 7, application: "com.apple.TextEdit"), seen: Self.seenLine))
             == head + "\(notYet), " + Self.seenLine + ", still committing when time ran out")
         #expect(line(.busy(reached: false))
             == head + "\(busy), without knowing what is in front, since the main thread did not reach the insert in time")
         #expect(line(.busy(reached: true))
             == head + "\(busy), without knowing what is in front, since the main thread was still deciding what is in front when time ran out")
-        #expect(Placed(insert: 4, request: Self.request, outcome: .busy(reached: true)).answer == .refused(.inputMethodIsBusy))
+        #expect(Placed(number: 4, request: Self.request, outcome: .busy(reached: true)).answer == .refused(.inputMethodIsBusy))
     }
 
     /// The main actor's line for each thing a turn can do there, with how long it waited for
     /// it and how long it held it.
     @Test func theMainActorsLineSaysWhatTheTurnDidAndForHowLong() {
-        func line(_ did: Ended.Did) -> String { Ended(insert: 4, waited: .microseconds(800), did: did).description }
+        func line(_ did: InsertRequest.Did) -> String { Ended<InsertRequest>(number: 4, waited: .microseconds(800), did: did).description }
         let main = "insert 4 on the main thread, reached after 0.8 ms: "
 
         #expect(line(.letGo) == main + "let go before any call into an app, since the port had already answered that the input method is busy")
@@ -596,7 +597,7 @@ import Testing
 
     /// A read's main-actor line: its answer in counts, and whether the port had stopped waiting.
     @Test func theMainActorsLineForAReadSaysWhatItReadAndForHowLong() {
-        func line(_ did: Ended.Did) -> String { Ended(read: 5, waited: .microseconds(800), did: did).description }
+        func line(_ did: TextBeforeRequest.Did) -> String { Ended<TextBeforeRequest>(number: 5, waited: .microseconds(800), did: did).description }
         let main = "read 5 on the main thread, reached after 0.8 ms: "
 
         #expect(line(.read(.read("Dear Sam. "), deciding: .microseconds(1500), late: false)) == main + "read 10 units after 1.5 ms deciding")
@@ -618,5 +619,19 @@ import Testing
     /// which it does after the receive half of its read.
     @Test func theReadsWaitEndsBeforeTheAppStopsListening() {
         #expect(Committer.standardReadBound < InputMethodInserter.standardReadTimeout / 2)
+    }
+}
+
+/// The main actor's lines a committer tells, read back as the ends of one kind of request.
+private final class Ends: Sendable {
+    private let told = OSAllocatedUnfairLock(initialState: [any CustomStringConvertible & Sendable]())
+
+    var tell: @Sendable (any CustomStringConvertible & Sendable) -> Void {
+        { [told] ended in told.withLock { $0.append(ended) } }
+    }
+
+    /// Every line told, each the end of a `Request`: a line of another kind fails the case.
+    func said<Request: PortRequest>(_: Request.Type) throws -> [Ended<Request>] {
+        try told.withLock { $0 }.map { line in try #require(line as? Ended<Request>) }
     }
 }

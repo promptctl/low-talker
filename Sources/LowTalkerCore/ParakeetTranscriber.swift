@@ -45,31 +45,15 @@ public struct ParakeetTranscriber: Transcriber {
 
     /// Parakeet takes no prompt: the vocabulary's terms are spelled in the spotter's pieces, by
     /// the rule a config is checked with, and every pass searches its audio for them. So it is
-    /// told none of the text the utterance follows.
+    /// told none of the text the utterance follows, and hears the utterance in passes as
+    /// WhisperKit's engine does.
     public func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted {
         // Spelling reads nothing on the compute units, so it takes no turn.
         let terms: [SpelledTerm]
         do throws(VocabularyError) { terms = try reader.tokenizer.terms(vocabulary) } catch { throw .vocabulary(error) }
-        return Spelled(terms: terms, reader: reader, turns: turns, caller: caller)
-    }
-
-    /// Parakeet with a vocabulary spelled, every pass searching its audio for the terms.
-    struct Spelled: Prompted {
-        let terms: [SpelledTerm]
-        let reader: ParakeetReader
-        let turns: EngineTurns
-        let caller: EngineTurns.Caller
-
-        var followed: Int { 0 }
-
-        /// Hears the utterance in passes as its audio arrives, as WhisperKit's engine does: each
-        /// pass decodes from a few confirmed words back to the audio so far, and words two passes
-        /// agree on are confirmed.
-        func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
-            let (terms, reader, turns, caller) = (terms, reader, turns, caller)
-            return try await Hearing.transcribe(audio, margin: ParakeetReader.margin, context: ParakeetReader.context, pass: { pass async throws(TranscriptionFailure) in
-                try await turns.decode(as: caller) { () throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
-            }, partial: partial)
+        let reader = reader
+        return PromptedHearing(followed: 0, margin: ParakeetReader.margin, context: ParakeetReader.context, turns: turns, caller: caller) { pass async throws(TranscriptionFailure) in
+            try reader.read(pass, hearing: terms)
         }
     }
 }

@@ -136,8 +136,7 @@ public struct InputMethodInserter: Inserter, TextBeforeReader {
         do throws(WireFailure) {
             let said = try Exchange(portName: portName, answerer: answerer).roundTrip(Data(), id: Wire.textBefore, within: reading / 2)
             guard let answer = Wire.textBefore(of: said) else {
-                return .failure(Wire.refusalReason(of: said).map(NoTextBefore.refusedForAnUnknownReason)
-                    ?? .unreachable(.notReadable(port: portName, bytes: said.count)))
+                return .failure(unread(said, refused: NoTextBefore.refusedForAnUnknownReason, unanswered: NoTextBefore.unreachable))
             }
             return answer.outcome
         } catch { return .failure(.unreachable(error)) }
@@ -154,7 +153,9 @@ public struct InputMethodInserter: Inserter, TextBeforeReader {
         }
         try greet(through: exchange)
         let data = try say(Wire.request(request), id: Wire.insert, through: exchange, at: .words)
-        guard let answer = Wire.answer(of: data) else { throw unread(data, at: .words) }
+        guard let answer = Wire.answer(of: data) else {
+            throw unread(data, refused: InsertFailure.refusedForAnUnknownReason) { .unreachable(Unreachable($0, at: .words)) }
+        }
         return try answer.outcome(of: request)
     }
 
@@ -170,7 +171,7 @@ public struct InputMethodInserter: Inserter, TextBeforeReader {
         switch Wire.greeting(of: said) {
         case .admitted?: return
         case .refused(let refusal)?: throw .refused(refusal)
-        case nil: throw unread(said, at: .greeting)
+        case nil: throw unread(said, refused: InsertFailure.refusedForAnUnknownReason) { .unreachable(Unreachable($0, at: .greeting)) }
         }
     }
 
@@ -182,12 +183,11 @@ public struct InputMethodInserter: Inserter, TextBeforeReader {
         }
     }
 
-    /// What an answer this build could not read says of an insert: a refusal for a reason only
-    /// another build names, which commits nothing, or no answer at all. [LAW:single-enforcer]
-    /// Which of the two is `Wire.refusalReason(of:)`'s to say, for the greeting, the words and a
+    /// What an answer this build could not read says: a refusal for a reason only another build
+    /// names, which changes nothing, or no answer at all, each as the asking's own failure.
+    /// [LAW:single-enforcer] The one reading of unread bytes, for the greeting, the words and a
     /// read alike.
-    private func unread(_ data: Data, at step: Unreachable.Step) -> InsertFailure {
-        Wire.refusalReason(of: data).map(InsertFailure.refusedForAnUnknownReason)
-            ?? .unreachable(Unreachable(.notReadable(port: portName, bytes: data.count), at: step))
+    private func unread<Failure>(_ data: Data, refused: (String) -> Failure, unanswered: (WireFailure) -> Failure) -> Failure {
+        Wire.refusalReason(of: data).map(refused) ?? unanswered(.notReadable(port: portName, bytes: data.count))
     }
 }

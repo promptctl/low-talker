@@ -17,8 +17,6 @@ public enum TextBefore: Codable, Equatable, Sendable, CustomStringConvertible, P
     case unreadable(String)
     case refused(Refusal)
 
-    public static let request = "read"
-
     public var description: String {
         switch self {
         case .read(let text): "read \(counted(text.utf16.count, "unit", "units"))"

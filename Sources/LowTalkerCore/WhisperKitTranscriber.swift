@@ -36,6 +36,8 @@ public struct WhisperKitTranscriber: Transcriber {
         return served
     }
 
+    /// Whisper decodes a whole window at a time, so it hears an utterance by re-reading it in
+    /// passes (`Hearing`), every pass told the prompt.
     public func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted {
         let pipeline = pipeline
         return try await Self.prompted(expecting: vocabulary, following: following, prompts: pipeline.prompts, turns: turns, caller: caller) { pass, told async throws(TranscriptionFailure) in
@@ -56,38 +58,15 @@ public struct WhisperKitTranscriber: Transcriber {
         turns: EngineTurns,
         caller: EngineTurns.Caller,
         decode: @escaping @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word]
-    ) async throws(TranscriptionFailure) -> Told {
+    ) async throws(TranscriptionFailure) -> PromptedHearing {
         let prompt = try await turns.decode(as: caller) { () throws(TranscriptionFailure) in
             do throws(VocabularyError) { return try prompts.prompt(for: vocabulary, following: following) } catch { throw .vocabulary(error) }
         }
-        return Told(prompt: prompt, turns: turns, caller: caller, decode: decode)
-    }
-
-    /// Whisper told its prompt, every pass of the utterance handed its tokens.
-    struct Told: Prompted {
-        let prompt: Prompt
-        let turns: EngineTurns
-        let caller: EngineTurns.Caller
-        let decode: @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word]
-
-        var followed: Int { prompt.followed }
-
-        /// Hears the utterance in passes as its audio arrives. Whisper decodes a whole
-        /// window at a time, so streaming is re-reading: each pass decodes from a few
-        /// confirmed words back to the audio so far, and words two passes agree on are
-        /// confirmed, read again only as a later pass's prefix, which may re-punctuate
-        /// the last of them. A pass runs whenever the engine is free and speech has
-        /// arrived since the last one, so the partials are as fresh as the engine
-        /// allows; the pass that covers the last of the speech is the last pass,
-        /// whether the key is still down when it starts or has already come up.
-        ///
-        /// [LAW:composability] The passes are Hearing's to run; this engine is one decode of what a
-        /// pass asks for, and its floor and prefix length are the facts it hands over.
-        func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
-            let (prompt, turns, caller, decode) = (prompt, turns, caller, decode)
-            return try await Hearing.transcribe(audio, margin: Pipeline.margin, context: Pipeline.contextWords, pass: { pass async throws(TranscriptionFailure) in
-                try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await decode(pass, prompt.tokens) }
-            }, partial: partial)
+        // [LAW:composability] The passes are Hearing's to run; this engine is one decode of what a
+        // pass asks for, and its floor and prefix length are the facts it hands over.
+        let tokens = prompt.tokens
+        return PromptedHearing(followed: prompt.followed, margin: Pipeline.margin, context: Pipeline.contextWords, turns: turns, caller: caller) { pass async throws(TranscriptionFailure) in
+            try await decode(pass, tokens)
         }
     }
 

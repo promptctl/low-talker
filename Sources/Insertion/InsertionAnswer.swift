@@ -106,14 +106,10 @@ public struct InsertRequest: Codable, Equatable, Sendable {
 /// refuse it by name, which is how one handshake with the main actor answers every kind.
 /// [LAW:one-type-per-behavior]
 public protocol PortAnswer: Equatable, Sendable {
-    /// What a line calls the request this answers.
-    static var request: String { get }
     static func refused(_ refusal: Refusal) -> Self
 }
 
-extension InsertionAnswer: PortAnswer {
-    public static let request = "insert"
-}
+extension InsertionAnswer: PortAnswer {}
 
 /// What the input method did with the text it was asked to insert.
 ///

@@ -57,7 +57,7 @@ public nonisolated struct InputMethodProcess: Sendable {
     /// on the main actor lets the commit it waits for run. Both are made here, of the parts handed
     /// in, so no assembly can give them others. [LAW:single-enforcer]
     init(readings: Readings, notices: Notices, gate: SteeringGate, beep: @escaping @MainActor @Sendable () -> Void,
-         bound: Duration = Committer.standardBound, told: @escaping @Sendable (Ended) -> Void) {
+         bound: Duration = Committer.standardBound, told: @escaping @Sendable (any CustomStringConvertible & Sendable) -> Void) {
         self.readings = readings
         self.notices = notices
         self.focused = FocusedClient(arrived: notices.cursorArrived(in:))
