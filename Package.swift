@@ -8,6 +8,10 @@ let package = Package(
     name: "low-talker",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "PocketSpeech", targets: ["PocketSpeech"]),
+        .library(name: "SpeechProvider", targets: ["SpeechProvider"]),
+        .library(name: "PocketSynthesis", targets: ["PocketSynthesis"]),
+        .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
         .library(name: "PocketVoice", targets: ["PocketVoice"]),
         .library(name: "ModelStorage", targets: ["ModelStorage"]),
         .library(name: "LowTalkerCore", targets: ["LowTalkerCore"]),
@@ -36,6 +40,16 @@ let package = Package(
     ],
     targets: [
         .target(name: "ModelStorage"),
+        .target(name: "PocketSpeech", dependencies: ["Identity", "SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
+        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis"]),
+        .target(name: "SpeechRender"),
+        .systemLibrary(name: "CExpat"),
+        .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),
+        .testTarget(name: "SpeechProviderTests", dependencies: ["SpeechProvider", "SpeechSynthesisFakes", "SpeechRender"]),
+        .target(name: "SpeechSynthesis"),
+        .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
+        .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),
+        .testTarget(name: "PocketSynthesisTests", dependencies: ["PocketSynthesis", "SpeechSynthesis", "SpeechSynthesisFakes"], resources: [.copy("Fixtures")]),
         .target(name: "PocketVoice", dependencies: ["ModelStorage"]),
         .testTarget(name: "ModelStorageTests", dependencies: ["ModelStorage"]),
         // [LAW:one-way-deps] Core knows nothing of the app; the app links it.
@@ -236,6 +250,7 @@ let package = Package(
         ),
         // The speech gate replayed over the bench, for `make gate-replay`; `make test` builds it
         // and skips it. Its own target so nothing in the core's suite or Sources knows of it.
+        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
         .testTarget(name: "GateReplayTests", dependencies: ["LowTalkerCore"]),
     ]
 )

@@ -1,4 +1,5 @@
 Pocket TTS is a speech synthesis model by Kyutai (https://huggingface.co/kyutai/pocket-tts). FluidInference converted the model to Core ML (https://huggingface.co/FluidInference/pocket-tts-coreml). The English 100M weights and Mimi encoder are provided under the following license. Shipped speaker recordings and their attributions are listed in pocket-recordings.txt.
+Low Talker adapted the Mimi encoder’s final speaker projection to the English October 2026 checkpoint using Kyutai’s published coefficients.
 
 Creative Commons Attribution 4.0 International
 

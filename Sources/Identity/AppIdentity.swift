@@ -14,6 +14,23 @@ public enum AppIdentity {
     /// keys the Microphone grant to. Every other name here is grown from it, so a rename
     /// reaches all of them together.
     public static let bundleIdentifier = "ai.promptctl.low-talker"
+    public static let voiceGroupIdentifier = {
+        #if os(macOS)
+        "6R988MUU27." + bundleIdentifier + ".voices"
+        #else
+        "group." + bundleIdentifier + ".voices"
+        #endif
+    }()
+    public static let voiceSelectionDomain = {
+        #if os(macOS)
+        bundleIdentifier + ".voice-visibility"
+        #else
+        voiceGroupIdentifier
+        #endif
+    }()
+    public static let speechComponentSubtype = "LtSp"
+    public static let speechComponentManufacturer = "PrCt"
+    public static let speechProviderBundleIdentifier = bundleIdentifier + ".speech"
 
     /// What `CFBundleIdentifier` holds inside the input method bundle, the one the installer
     /// package puts in `/Library/Input Methods` beside the app.

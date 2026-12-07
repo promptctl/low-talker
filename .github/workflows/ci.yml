@@ -42,8 +42,8 @@ jobs:
       - name: Build and test the package
         run: make test-watchdog
 
-      - name: Build the iOS libraries
-        run: make ios-libraries
+      - name: Build the iOS host and embedded speech provider
+        run: make ios-device ios-simulator BUNDLED_MODEL_STORE=
 
       # The runner has no model to carry, so the bundles are built carrying none, which is
       # a build every Makefile path allows and one the app names at launch. Signing reaches

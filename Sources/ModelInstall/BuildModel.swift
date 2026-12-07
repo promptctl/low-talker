@@ -60,6 +60,17 @@ public enum BuildModel: Hashable, RawRepresentable, Sendable {
             let voiceStore = store.voiceStore
             return try await InstallLock.holding(voiceStore.directory, waiting: { phase(.waitingForAnotherInstall) }) {
                 if case .installed(let proof) = try voiceStore.presence(of: pack) { return proof.folder }
+                if case .whole = try voiceStore.recording(.weights, of: pack),
+                   case .damaged(.unexpectedManifest) = try voiceStore.recording(.encoder, of: pack) {
+                    let legacy = try Manifest(contentsOf: voiceStore.manifestURL(for: pack, .encoder))
+                    if legacy == (try pack.upstreamManifest(for: .encoder)),
+                       try legacy.faults(in: voiceStore.directory.appending(path: legacy.folder)).isEmpty {
+                        _ = try await voiceStore.whole(.encoder, of: pack) {
+                            try voiceStore.preparePocketEncoder(from: voiceStore, manifest: legacy)
+                        }
+                        return try voiceStore.installedModel(pack).folder
+                    }
+                }
                 return try await source.openArchive(named: rawValue, beside: voiceStore.directory, phase: phase) { source in
                     for part in pack.parts {
                         _ = try await voiceStore.whole(part, of: pack) {
@@ -67,11 +78,18 @@ public enum BuildModel: Hashable, RawRepresentable, Sendable {
                             case .huggingFace(let revisions):
                                 if let revisions, !revisions.includesVoice { throw PocketInstallError.missingRevision }
                                 let hub = HubApiWrapper(downloadBase: voiceStore.directory, endpoint: Hub.endpoint.absoluteString)
-                                return try await voiceStore.fromHub(PocketPack.repository, at: ModelRevision.Commit(PocketPack.revision)!, through: hub, phase: phase) { listing in
+                                let manifest = try await voiceStore.fromHub(PocketPack.repository, at: ModelRevision.Commit(PocketPack.revision)!, through: hub, phase: phase) { listing in
                                     try pack.selection(part, in: listing)
                                 }
+                                if part == .encoder { return try voiceStore.preparePocketEncoder(from: voiceStore, manifest: manifest) }
+                                return manifest
                             case .store(let sourceStore):
-                                return try await voiceStore.copy(part, of: pack, from: sourceStore.voiceStore, phase: phase)
+                                let source = sourceStore.voiceStore
+                                if part == .encoder, case .damaged(.unexpectedManifest) = try source.recording(part, of: pack) {
+                                    let legacy = try Manifest(contentsOf: source.manifestURL(for: pack, part))
+                                    return try voiceStore.preparePocketEncoder(from: source, manifest: legacy)
+                                }
+                                return try await voiceStore.copy(part, of: pack, from: source, phase: phase)
                             }
                         }
                     }
