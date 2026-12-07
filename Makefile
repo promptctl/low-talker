@@ -156,6 +156,18 @@ pocket-replay:
 ios-libraries:
 	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketSpeech
 
+# CI signs the simulator bundles ad hoc. A device archive uses the two registered
+# app IDs and the shared voice App Group from the Apple developer account.
+.PHONY: ios-simulator ios-device
+ios-simulator ios-device: $(BUNDLED_MODEL_STORE)
+	xcodegen generate
+	mkdir -p $(XCODE_RESOLVED_DIR)
+	cp Package.resolved $(XCODE_RESOLVED_DIR)/Package.resolved
+	xcodebuild -project LowTalker.xcodeproj -scheme LowTalkerMobile -configuration Release \
+		-onlyUsePackageVersionsFromResolvedFile -derivedDataPath "$(DERIVED_DATA)/ios" \
+		-destination 'generic/platform=$(if $(filter ios-device,$@),iOS,iOS Simulator)' \
+		BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" $(if $(filter ios-device,$@),CODE_SIGNING_ALLOWED=NO) build
+
 # `test`, sampled and killed if its test process hangs: what CI runs.
 test-watchdog:
 	scripts/test-with-watchdog

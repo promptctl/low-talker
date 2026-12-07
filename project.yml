@@ -6,6 +6,7 @@ name: LowTalker
 options:
   deploymentTarget:
     macOS: "15.0"
+    iOS: "18.0"
 
 # One build configuration, so there is one way a bundle is built. A development build is
 # the release recipe run under the development identity: same optimisation, same single
@@ -290,9 +291,9 @@ targets:
   LowTalkerSpeech:
     type: app-extension
     platform: macOS
-    sources:
+    sources: &speechSources
       - App/SpeechProvider
-    dependencies:
+    dependencies: &speechLibraries
       - package: low-talker
         product: PocketSpeech
       - package: low-talker
@@ -313,7 +314,7 @@ targets:
           - ai.promptctl.low-talker.voice-visibility
     info:
       path: App/Generated/LowTalkerSpeech-Info.plist
-      properties:
+      properties: &speechInfo
         CFBundleDisplayName: Low Talker Voices
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -330,7 +331,7 @@ targets:
                 tags: [Speech Synthesizer]
                 sandboxSafe: true
                 version: 65536
-    postBuildScripts:
+    postBuildScripts: &speechResources
       - name: Carry the offline voices
         basedOnDependencyAnalysis: false
         script: |
@@ -349,6 +350,61 @@ targets:
           else
             rm -rf "${resources}/personal-voices"
           fi
+
+  LowTalkerMobile:
+    type: application
+    platform: iOS
+    sources: [App/Mobile]
+    dependencies:
+      - target: LowTalkerMobileSpeech
+        embed: true
+      - package: low-talker
+        product: PocketSpeech
+    settings:
+      base: &mobileSettings
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        DEVELOPMENT_TEAM: 6R988MUU27
+        OTHER_CODE_SIGN_FLAGS: ""
+        ENABLE_HARDENED_RUNTIME: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: ai.promptctl.low-talker
+        PRODUCT_NAME: LowTalker
+        INFOPLIST_KEY_CFBundleDisplayName: LowTalker
+    info:
+      path: App/Generated/LowTalkerMobile-Info.plist
+      properties:
+        CFBundleDisplayName: LowTalker
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        NSMicrophoneUsageDescription: Record a short reading to make your own voice.
+    entitlements:
+      path: App/Generated/LowTalkerMobile.entitlements
+      properties: &mobileGroup
+        com.apple.security.application-groups:
+          - group.ai.promptctl.low-talker.voices
+
+  LowTalkerMobileSpeech:
+    type: app-extension
+    platform: iOS
+    sources: *speechSources
+    dependencies: *speechLibraries
+    settings:
+      base:
+        <<: *mobileSettings
+        INFOPLIST_KEY_CFBundleDisplayName: Low Talker Voices
+        PRODUCT_BUNDLE_IDENTIFIER: ai.promptctl.low-talker.speech
+        PRODUCT_NAME: LowTalkerSpeech
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: App/Generated/LowTalkerMobileSpeech-Info.plist
+      properties: *speechInfo
+    entitlements:
+      path: App/Generated/LowTalkerMobileSpeech.entitlements
+      properties: *mobileGroup
+    postBuildScripts: *speechResources
 
   LowTalkerInputMethod:
     type: application

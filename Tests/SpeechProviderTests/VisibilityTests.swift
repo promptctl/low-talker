@@ -23,3 +23,12 @@ import Testing
     #expect(try provider.advertised(voices.reversed()).isEmpty)
     #expect(refreshes.withLock { $0 } == 3)
 }
+
+@Test func systemVoiceSetupNamesTheOSPaneAndHowToUseIt() {
+    let mac = SpeechSettings(modernName: true, mobile: false)
+    #expect(mac.pane == "Read & Speak")
+    #expect(mac.instructions.contains("System Settings → Accessibility → Read & Speak"))
+    #expect(mac.instructions.contains("Option-Esc"))
+    #expect(SpeechSettings.macURL.absoluteString == "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent")
+    #expect(SpeechSettings(modernName: false, mobile: true).instructions.contains("Settings → Accessibility → Spoken Content"))
+}

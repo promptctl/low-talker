@@ -49,6 +49,17 @@ public struct VoicesView: View {
     @State private var enabled: Set<String> = []
     @State private var error: String?
     @StateObject private var audition = Audition()
+    @Environment(\.openURL) private var openURL
+
+    private var settings: SpeechSettings {
+        let modern: Bool
+        if #available(macOS 26, iOS 26, *) { modern = true } else { modern = false }
+        #if os(macOS)
+        return SpeechSettings(modernName: modern, mobile: false)
+        #else
+        return SpeechSettings(modernName: modern, mobile: true)
+        #endif
+    }
 
     public init(selection: SystemVoiceSelection = .init(), load: @escaping () throws -> PocketSpeech) {
         self.load = load
@@ -80,6 +91,17 @@ public struct VoicesView: View {
                     .accessibilityLabel("Show " + voice.name + " in system voices")
                 }
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(settings.instructions).font(.callout)
+                #if os(macOS)
+                Button("Open " + settings.pane + " settings") {
+                    openURL(SpeechSettings.macURL) { opened in
+                        if !opened { error = "Couldn’t open System Settings." }
+                    }
+                }
+                #endif
+            }
+            .padding([.horizontal, .bottom])
         }
         .onAppear {
             do {
