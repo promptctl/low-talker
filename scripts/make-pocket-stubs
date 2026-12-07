@@ -1,0 +1,113 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["coremltools==9.0"]
+# ///
+"""Generate tiny programs with the pinned Pocket TTS interface for the adapter tests."""
+import json
+import shutil
+from pathlib import Path
+import coremltools as ct
+import numpy as np
+from coremltools.converters.mil.mil import Builder as mb, Function, Program
+
+out = Path(__file__).resolve().parents[1] / "Tests/PocketSynthesisTests/Fixtures"
+out.mkdir(exist_ok=True, parents=True)
+
+
+def compile_model(name, shapes, outputs):
+    with Function({k: mb.placeholder(shape=v) for k, v in shapes.items()}, opset_version=ct.target.macOS14) as f:
+        f.set_outputs(outputs(f.inputs))
+    program = Program()
+    program.add_function("main", f)
+    model = ct.convert(program, minimum_deployment_target=ct.target.macOS14, compute_precision=ct.precision.FLOAT32)
+    destination = out / (name + ".mlmodelc")
+    shutil.copytree(model.get_compiled_model_path(), destination, dirs_exist_ok=True)
+    return destination
+
+
+state = {f"cache{i}": (2, 1, 512, 16, 64) for i in range(6)}
+state.update({f"position{i}": (1,) for i in range(6)})
+
+
+def updated(inputs, positions, length):
+    caches = []
+    for i, suffix in enumerate(["_1", "_3", "_5", "_7", "_9", ""]):
+        name = f"new_cache{suffix}_internal_tensor_assign_2"
+        cache = inputs[f"cache{i}"]
+        if i == 0 and "conditioning" in inputs:
+            # Keep the first channel of the first encoded audio row visible in
+            # the saved KV snapshot. Row zero is reserved for the voice BOS.
+            feature = mb.slice_by_index(x=inputs["conditioning"], begin=[0, 1, 0], end=[1, 2, 1])
+            cache = mb.add(x=cache, y=feature, name=name)
+        else:
+            cache = mb.identity(x=cache, name=name)
+        caches.append(cache)
+    return caches + [mb.add(x=inputs[f"position{i}"], y=length, name=f"var_{number}") for i, number in enumerate(positions)]
+
+
+compile_model("cond_prefill", dict(state, conditioning=(1, 256, 1024), valid_len=(1,)),
+              lambda x: updated(x, [438, 849, 1260, 1671, 2082, 2310], x["valid_len"]))
+compile_model("flowlm_step", dict(state, sequence=(1, 1, 32), bos_emb=(32,)),
+              lambda x: updated(x, [425, 811, 1197, 1583, 1969, 2355], 1.) +
+              [mb.tile(x=mb.reshape(x=x["bos_emb"], shape=[1, 1, 32]), reps=[1, 1, 32], name="input"),
+               mb.reshape(x=mb.reduce_mean(x=x["bos_emb"]), shape=[1, 1, 1], name="var_2384")])
+compile_model("flow_decoder_fused", {"transformer_out": (1, 1024), "latent_init": (1, 32)},
+              lambda x: [mb.identity(x=x["latent_init"], name="latent_final")])
+
+# The conversion includes three zero-width residual buffers as passthroughs.
+# The schema fixture is the pinned decoder's input/output names and shapes.
+schema = json.loads(Path(__file__).with_name("pocket-decoder-interface.json").read_text())
+shapes = {row[0]: tuple(row[2]) for row in schema}
+
+
+def decode(x):
+    counter = mb.add(x=x["attn0_offset"], y=1., name="var_741")
+    pcm = mb.tile(x=mb.reshape(x=counter, shape=[1, 1, 1]), reps=[1, 1, 1920], name="var_724")
+    return [pcm] + [counter if key == "attn0_offset" else
+                    x[key] if key == result else mb.identity(x=x[key], name=result)
+                    for key, result, _ in schema[1:]]
+
+
+compiled = compile_model("mimi_decoder", shapes, decode)
+(compiled / "metadata.json").write_text(json.dumps([{
+    "inputSchema": [{"name": row[0]} for row in schema],
+    "outputSchema": [{"name": row[1]} for row in schema],
+}]))
+
+# A miniature SentencePiece vocabulary and a one-frame voice. No learned
+# parameters are copied into the fixtures.
+import struct
+
+
+def varint(n):
+    result = bytearray()
+    while n >= 128:
+        result.append((n & 127) | 128)
+        n >>= 7
+    result.append(n)
+    return result
+
+
+def field(number, value):
+    return varint(number * 8 + 2) + varint(len(value)) + value
+
+
+pieces = [(f"<0x{i:02X}>", 6) for i in range(256)] + [(p, 1) for p in ("▁", "▁Hello", "▁world", ".", "é")]
+model = b"".join(field(1, field(1, word.encode()) + b"\x15" + struct.pack("<f", -1.) + b"\x18" + varint(kind))
+                 for word, kind in pieces)
+(out / "tokenizer.model").write_bytes(model)
+
+header, payload = {}, bytearray()
+for i in range(6):
+    for key, dtype, shape, data in (("offset", "I64", [1], struct.pack("<q", 1)),
+                                    ("cache", "F32", [2, 1, 1, 16, 64], bytes(2 * 1024 * 4))):
+        header[f"transformer.layers.{i}.self_attn/{key}"] = dict(dtype=dtype, shape=shape, data_offsets=[len(payload), len(payload) + len(data)])
+        payload.extend(data)
+encoded = json.dumps(header, separators=(",", ":")).encode()
+encoded += b" " * (-len(encoded) % 8)
+(out / "stub.safetensors").write_bytes(struct.pack("<Q", len(encoded)) + encoded + payload)
+
+compile_model("mimi_encoder", {"audio": (1, 1, 240000)},
+              lambda x: [mb.tile(x=mb.reduce_mean(x=x["audio"], axes=[2], keep_dims=True),
+                                 reps=[1, 125, 1024], name="conditioning")])

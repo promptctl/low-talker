@@ -4,6 +4,12 @@ import Foundation
 public protocol StoredModel: RawRepresentable<String>, Hashable, Sendable {
     associatedtype Part: StorePart
     var parts: [Part] { get }
+    func accepts(_ manifest: Manifest, for part: Part) -> Bool
+}
+
+extension StoredModel {
+    /// Dictation models discover their required files from the upstream listing.
+    public func accepts(_ manifest: Manifest, for part: Part) -> Bool { true }
 }
 
 /// Weights use the store's original manifest location. Each companion has its own
@@ -62,7 +68,7 @@ public struct ModelStore<Model: StoredModel>: Sendable {
         // [LAW:one-source-of-truth] One rule for every engine: the model is whole when each
         // of its parts' manifests is, and each part's manifest says where that part is.
         let recordings = try manifests(for: model).map { part, url in
-            (part, try recording(part, at: url))
+            (part, try recording(part, of: model, at: url))
         }
         let wholes = recordings.compactMap { part, recording in
             if case .whole(let manifest) = recording { (part, manifest) } else { nil }
@@ -114,10 +120,10 @@ public struct ModelStore<Model: StoredModel>: Sendable {
     }
 
     package func recording(_ part: Model.Part, of model: Model) throws -> Recording {
-        try recording(part, at: manifestURL(for: model, part))
+        try recording(part, of: model, at: manifestURL(for: model, part))
     }
 
-    private func recording(_ part: Model.Part, at manifestURL: URL) throws -> Recording {
+    private func recording(_ part: Model.Part, of model: Model, at manifestURL: URL) throws -> Recording {
         let manifest: Manifest
         do {
             manifest = try Manifest(contentsOf: manifestURL)
@@ -125,6 +131,9 @@ public struct ModelStore<Model: StoredModel>: Sendable {
             return .unrecorded
         } catch let error where error is DecodingError || error is ManifestError {
             return .damaged(.manifestUnreadable(manifest: manifestURL, part: part, reason: "\(error)"))
+        }
+        guard model.accepts(manifest, for: part) else {
+            return .damaged(.unexpectedManifest(manifestURL, part))
         }
         let folder = directory.appending(path: manifest.folder)
         let faults = try manifest.faults(in: folder)
@@ -172,6 +181,7 @@ public struct ModelStore<Model: StoredModel>: Sendable {
         case manifestUnreadable(manifest: URL, part: Model.Part, reason: String)
         /// Files the manifest lists that are not there as recorded. Never empty.
         case files(folder: URL, faults: [Manifest.Fault])
+        case unexpectedManifest(URL, Model.Part)
         /// This part has no manifest while the other has one: a store written before
         /// the tokenizer had a manifest of its own reads this way.
         case unrecorded(Model.Part)
@@ -179,6 +189,7 @@ public struct ModelStore<Model: StoredModel>: Sendable {
         public var description: String {
             switch self {
             case .manifestUnreadable(let manifest, _, let reason): "manifest \(manifest.path) unreadable: \(reason)"
+            case .unexpectedManifest(let url, let part): "\(url.path) does not describe the required \(part.rawValue) files"
             case .files(_, let faults): faults.map(\.description).joined(separator: "; ")
             case .unrecorded(let part): "the \(part) is not installed"
             }

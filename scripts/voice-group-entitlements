@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Exchange the teamless development recording folder for the signed Mac App Group."""
+import plistlib
+import sys
+from pathlib import Path
+
+source, destination = map(Path, sys.argv[1:])
+destination.mkdir(parents=True, exist_ok=True)
+for target, access in (("LowTalker", "read-write"), ("LowTalkerSpeech", "read-only")):
+    name = target + ".entitlements"
+    entitlements = plistlib.loads((source / name).read_bytes())
+    key = "com.apple.security.temporary-exception.files.home-relative-path." + access
+    if entitlements.pop(key) != ["/Library/Application Support/ai.promptctl.low-talker.voices/"]:
+        sys.exit("Unexpected development voice folder in " + name)
+    if target == "LowTalkerSpeech":
+        cache = entitlements.pop("com.apple.security.temporary-exception.files.home-relative-path.read-write")
+        if cache != ["/Library/Application Support/ai.promptctl.low-talker.voices/Recordings/Encoded/"]:
+            sys.exit("Unexpected development voice cache in " + name)
+    entitlements["com.apple.security.application-groups"] = ["6R988MUU27.ai.promptctl.low-talker.voices"]
+    (destination / name).write_bytes(plistlib.dumps(entitlements))

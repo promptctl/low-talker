@@ -87,9 +87,21 @@ release_package() {
   local variant=$1 built bundle method methods
   built=$(make package VARIANT="$variant" SIGNING_IDENTITY="$identity" DERIVED_DATA="$derived" MODEL_SOURCE="$fetched" | tee /dev/stderr | tail -n 1)
   codesign --verify --deep --strict "$app" || fail "$app does not verify"
-  "$tool" status --models-dir "$app/Contents/Resources/$store" >&2 \
-    || fail "$app does not carry every model whole"
+  local speech="$app/Contents/PlugIns/LowTalkerSpeech.appex"
+  [[ ! -e "$speech/Contents/Resources/personal-voices" ]] || fail "personal voices in release extension"
+  codesign --verify --strict "$speech" || fail "speech extension signature does not verify"
+  local carried voice_model model part
+  carried=$("$tool" carried) || fail "cannot read carried models"
+  [[ -n "$carried" ]] || fail "model-tool reported no carried models"
+  voice_model=$("$tool" voice-pack | jq -er '.name | strings | select(length > 0)') || fail "cannot read speech model name"
+  "$tool" status --models-dir "$speech/Contents/Resources/$store" --model "$voice_model" >&2 || fail "incomplete speech model"
+  while read -r model part; do
+    [[ -n "$model" && -n "$part" ]] || fail "invalid carried model"
+    [[ "$model" == "$voice_model" ]] && continue
+    "$tool" status --models-dir "$app/Contents/Resources/$store" --model "$model" >&2 || fail "incomplete $model"
+  done <<< "$carried"
   check "$app"
+  check "$speech"
   # The input method bundle the package installs beside the app. The notary service refuses
   # the whole upload for one nested bundle it dislikes, long after this script has printed the
   # path as success.

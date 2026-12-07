@@ -51,7 +51,8 @@ MODEL_SOURCE := $(HOME)/Library/Application Support/low-talker/hub
 # installs apart from it. Each is signed with the entitlements xcodegen writes for it.
 SCHEME := LowTalker
 APP := $(PRODUCTS)/LowTalker.app
-APP_ENTITLEMENTS := App/Generated/LowTalker.entitlements
+VOICE_ENTITLEMENTS_DIR := $(if $(findstring Developer ID Application,$(SIGNING_IDENTITY)),$(abspath $(DERIVED_DATA)/voice-entitlements),$(abspath App/Generated))
+APP_ENTITLEMENTS := $(VOICE_ENTITLEMENTS_DIR)/LowTalker.entitlements
 INPUT_METHOD := $(PRODUCTS)/LowTalker Input Method.app
 INPUT_METHOD_ENTITLEMENTS := App/Generated/LowTalker-InputMethod.entitlements
 XCODE_RESOLVED_DIR := LowTalker.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
@@ -71,13 +72,14 @@ XCODE_RESOLVED_DIR := LowTalker.xcodeproj/project.xcworkspace/xcshareddata/swift
 # and the log can say when the input method answering is of another build.
 define build_app
 	xcodegen generate
+	$(if $(findstring Developer ID Application,$(SIGNING_IDENTITY)),scripts/voice-group-entitlements App/Generated "$(VOICE_ENTITLEMENTS_DIR)")
 	mkdir -p $(XCODE_RESOLVED_DIR)
 	cp Package.resolved $(XCODE_RESOLVED_DIR)/Package.resolved
 	revision=$$(scripts/source-revision) && \
 	xcodebuild -project LowTalker.xcodeproj -scheme $(SCHEME) -configuration $(CONFIGURATION) \
 		-onlyUsePackageVersionsFromResolvedFile \
 		-derivedDataPath $(DERIVED_DATA) BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" \
-		ACCEPTS_CONNECTIONS=$(ACCEPTS_CONNECTIONS) SOURCE_REVISION="$$revision" \
+		VOICE_ENTITLEMENTS_DIR="$(VOICE_ENTITLEMENTS_DIR)" ACCEPTS_CONNECTIONS=$(ACCEPTS_CONNECTIONS) SOURCE_REVISION="$$revision" \
 		$(if $(SIGNING_IDENTITY),CODE_SIGN_IDENTITY="$(SIGNING_IDENTITY)") build
 endef
 
@@ -103,7 +105,10 @@ $(CARRIED_MODEL_STORE):
 		exit 1; \
 	}
 	$(MAKE) --no-print-directory model-tool >/dev/null
-	"$(MODEL_TOOL)" download --models-dir "$@" --from "$(MODEL_SOURCE)"
+	@set -eu; mkdir -p "$(DERIVED_DATA)"; stage=$$(mktemp -d "$(DERIVED_DATA)/carried.XXXXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	"$(MODEL_TOOL)" download --models-dir "$$stage" --from "$(MODEL_SOURCE)"; \
+	mkdir -p "$@"; rsync -a --delete "$$stage/" "$@/"
 
 app: $(BUNDLED_MODEL_STORE) $(if $(SIGNING_IDENTITY),,signing-identity)
 	$(build_app)
@@ -145,9 +150,25 @@ test: signing-identity
 	python3 -B -m unittest discover -s scripts/tests
 	$(MAKE) check-licenses
 
+.PHONY: pocket-replay
+pocket-replay:
+	POCKET_REPLAY_STORE="$(MODEL_SOURCE)" swift test --filter PocketReplayTests
+
 .PHONY: ios-libraries
 ios-libraries:
-	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target ModelStorage
+	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketSpeech
+
+# CI signs the simulator bundles ad hoc. A device archive uses the two registered
+# app IDs and the shared voice App Group from the Apple developer account.
+.PHONY: ios-simulator ios-device
+ios-simulator ios-device: $(BUNDLED_MODEL_STORE)
+	xcodegen generate
+	mkdir -p $(XCODE_RESOLVED_DIR)
+	cp Package.resolved $(XCODE_RESOLVED_DIR)/Package.resolved
+	xcodebuild -project LowTalker.xcodeproj -scheme LowTalkerMobile -configuration Release \
+		-onlyUsePackageVersionsFromResolvedFile -derivedDataPath "$(DERIVED_DATA)/ios" \
+		-destination 'generic/platform=$(if $(filter ios-device,$@),iOS,iOS Simulator)' \
+		BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" $(if $(filter ios-device,$@),CODE_SIGNING_ALLOWED=NO) build
 
 # `test`, sampled and killed if its test process hangs: what CI runs.
 test-watchdog:
@@ -197,9 +218,9 @@ sbom: model-tool
 # Against HEAD, not the index: a regenerated file that is staged and not committed is
 # still a stale commit.
 check-sbom: sbom
-	@git cat-file -e HEAD:sbom/lowtalker.cdx.json \
+	@git cat-file -e HEAD:sbom/lowtalker.cdx.json && git cat-file -e HEAD:sbom/licenses/pocket-recordings.txt \
 		|| { echo "check-sbom: sbom/lowtalker.cdx.json is not committed" >&2; exit 1; }
-	@git diff HEAD --exit-code --stat -- sbom/lowtalker.cdx.json \
+	@git diff HEAD --exit-code --stat -- sbom/lowtalker.cdx.json sbom/licenses/pocket-recordings.txt \
 		|| { echo "check-sbom: the committed sbom/lowtalker.cdx.json is not what the build writes; commit the regenerated file" >&2; exit 1; }
 
 # Refuses a pull request that ships a component under a license we have not accepted, or

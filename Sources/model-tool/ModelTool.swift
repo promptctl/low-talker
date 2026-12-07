@@ -2,6 +2,7 @@ import ArgumentParser
 import Foundation
 import LowTalkerCore
 import ModelInstall
+import PocketVoice
 
 /// The model store, for the build: which model is the default and which models a bundle
 /// carries, which commits `main` names for them, whether a store holds them whole, and fetching
@@ -16,8 +17,21 @@ struct ModelTool: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "model-tool",
         abstract: "Name, check, fetch and pack the models a bundle carries.",
-        subcommands: [Status.self, Download.self, Pack.self, Carried.self, Revision.self]
+        subcommands: [Status.self, Download.self, Pack.self, Carried.self, Revision.self, VoicePack.self]
     )
+
+    struct VoicePack: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Print the shipped voice recordings and their attributions as JSON.")
+
+        func run() throws {
+            let rows = Voice.catalog.map { ["name": $0.name, "source": $0.source.rawValue, "url": $0.recording.absoluteString, "license": $0.source.license] }
+            let pack: [String: Any] = ["name": PocketPack.english.rawValue, "revision": PocketPack.revision,
+                "repository": PocketPack.repository, "store": PocketPack.sourceDirectory,
+                "checkpoint": PocketPack.checkpoint, "encoder": PocketPack.upstreamEncoder, "voices": rows]
+            let data = try JSONSerialization.data(withJSONObject: pack, options: [.sortedKeys, .withoutEscapingSlashes])
+            print(String(decoding: data, as: UTF8.self))
+        }
+    }
 
     /// The models a bundle carries and their parts, one model a line, for scripts: `scripts/sbom` lists each
     /// as a component, read here rather than copied so the SBOM names what the app can load.
@@ -28,7 +42,7 @@ struct ModelTool: AsyncParsableCommand {
         )
 
         func run() {
-            for model in Model.carried { print(([model.rawValue] + model.parts.map(\.rawValue)).joined(separator: " ")) }
+            for model in BuildModel.carried { print(([model.rawValue] + model.parts).joined(separator: " ")) }
         }
     }
 
@@ -42,10 +56,10 @@ struct ModelTool: AsyncParsableCommand {
         )
 
         @Option(help: "One model. Defaults to every model a bundle carries.")
-        var model: Model?
+        var model: BuildModel?
 
         func run() async throws {
-            print(try await ModelRevisions.upstream(of: model.map { [$0] } ?? Model.carried))
+            print(try await BuildModel.revisions(of: model.map { [$0] } ?? BuildModel.carried))
         }
     }
 
@@ -62,16 +76,9 @@ struct ModelTool: AsyncParsableCommand {
             // Every model is reported before the exit, so one run names everything missing.
             var whole = true
             for model in options.models {
-                switch try store.presence(of: model) {
-                case .installed(let installed):
-                    print("installed: \(installed.folder.path)")
-                case .missing:
-                    print("missing: \(model)")
-                    whole = false
-                case .damaged(let damages):
-                    print("damaged: \(model): \(damages.map(\.description).joined(separator: "; "))")
-                    whole = false
-                }
+                let status = try model.status(in: store)
+                print(status.message)
+                whole = whole && status.whole
             }
             if !whole { throw ExitCode(1) }
         }
@@ -91,8 +98,8 @@ struct ModelTool: AsyncParsableCommand {
             let reporter = PhaseReporter()
             let store = try options.store()
             for model in options.models {
-                let installed = try await store.install(model, from: source, phase: reporter.report)
-                print("installed: \(installed.folder.path)")
+                let installed = try await model.install(in: store, from: source, phase: reporter.report)
+                print("installed: \(installed.path)")
             }
         }
     }
@@ -113,7 +120,7 @@ struct ModelTool: AsyncParsableCommand {
             let reporter = PhaseReporter()
             let store = try options.store()
             for model in options.models {
-                let archive = try await store.pack(model, into: directory, phase: reporter.report)
+                let archive = try await model.pack(from: store, into: directory, phase: reporter.report)
                 print("packed: \(archive.path)")
             }
         }

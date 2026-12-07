@@ -1,4 +1,5 @@
 import Foundation
+import PocketVoice
 import LowTalkerCore
 import WhisperKit
 
@@ -106,10 +107,12 @@ public struct ModelRevision: Hashable, Sendable, CustomStringConvertible {
 /// commits it is fetched at.
 public struct ModelRevisions: Hashable, Sendable, LosslessStringConvertible {
     public let revisions: [Model: ModelRevision]
+    public let includesVoice: Bool
 
     /// Each revision under the model it was made for, so the one an install of a model takes is
     /// that model's. Nil when two are for one model.
-    public init?(_ revisions: [ModelRevision]) {
+    public init?(_ revisions: [ModelRevision], includesVoice: Bool = false) {
+        self.includesVoice = includesVoice
         var byModel: [Model: ModelRevision] = [:]
         for revision in revisions {
             guard byModel.updateValue(revision, forKey: revision.model) == nil else { return nil }
@@ -118,17 +121,25 @@ public struct ModelRevisions: Hashable, Sendable, LosslessStringConvertible {
     }
 
     public var description: String {
-        revisions.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key)@\($0.value)" }.joined(separator: "+")
+        var entries = revisions.map { "\($0.key)@\($0.value)" }
+        if includesVoice { entries.append("\(PocketPack.english.rawValue)@\(PocketPack.revision)") }
+        return entries.sorted().joined(separator: "+")
     }
 
     public init?(_ description: String) {
         var revisions: [ModelRevision] = []
+        var includesVoice = false
         for entry in description.split(separator: "+", omittingEmptySubsequences: false) {
             let parts = entry.split(separator: "@", omittingEmptySubsequences: false)
+            if parts.count == 2, parts[0] == PocketPack.english.rawValue {
+                guard !includesVoice, parts[1] == PocketPack.revision else { return nil }
+                includesVoice = true
+                continue
+            }
             guard parts.count == 2, let model = Model(rawValue: String(parts[0])), let revision = ModelRevision(of: model, String(parts[1])) else { return nil }
             revisions.append(revision)
         }
-        self.init(revisions)
+        self.init(revisions, includesVoice: includesVoice)
     }
 
     /// The revisions `main` names now for each of `models`, which are distinct.

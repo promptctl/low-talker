@@ -55,22 +55,38 @@ enum OpenSource {
         phase: @escaping @Sendable (ModelStore.InstallPhase) -> Void,
         _ body: (OpenSource) async throws -> T
     ) async throws -> T {
-        switch source {
-        case .huggingFace(let revisions?):
-            guard let revision = revisions.revisions[model] else { throw ModelInstallError.noRevision(model: model, revisions: revisions) }
-            return try await body(.huggingFace(revision))
-        case .huggingFace(nil):
-            return try await body(.huggingFace(ModelRevision.upstream(of: model)))
-        case .store(let store):
-            return try await body(.store(store))
+        try await source.openArchive(named: model.rawValue, beside: destination.directory, phase: phase) { opened in
+            switch opened {
+            case .huggingFace(let revisions?):
+                guard let revision = revisions.revisions[model] else { throw ModelInstallError.noRevision(model: model, revisions: revisions) }
+                return try await body(.huggingFace(revision))
+            case .huggingFace(nil):
+                return try await body(.huggingFace(ModelRevision.upstream(of: model)))
+            case .store(let store):
+                return try await body(.store(store))
+            }
+        }
+    }
+}
+
+extension ModelSource {
+    enum Opened {
+        case huggingFace(ModelRevisions?)
+        case store(ModelStore)
+    }
+
+    func openArchive<T>(named name: String, beside destination: URL, phase: @escaping @Sendable (ModelInstallPhase) -> Void, _ body: (Opened) async throws -> T) async throws -> T {
+        switch self {
+        case .huggingFace(let revisions): return try await body(.huggingFace(revisions))
+        case .store(let store): return try await body(.store(store))
         case .published(let base):
             // On the destination's volume, so the copy out of it is a clone.
-            let scratch = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination.directory, create: true)
+            let scratch = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
             // [LAW:no-silent-failure] exception: a defer cannot throw, and a scratch
             // copy left behind costs disk, not correctness; the install's own error,
             // if there is one, is the one that must reach the caller.
             defer { try? FileManager.default.removeItem(at: scratch) }
-            let archive = try await Archive.download(base.appending(path: ModelSource.archiveName(of: model)), into: scratch) { phase(.downloading(fractionCompleted: $0)) }
+            let archive = try await Archive.download(base.appending(path: "\(name).zip"), into: scratch) { phase(.downloading(fractionCompleted: $0)) }
             try Task.checkCancellation()
             phase(.unpacking)
             let unpacked = scratch.appending(path: "store")

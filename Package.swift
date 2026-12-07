@@ -8,6 +8,11 @@ let package = Package(
     name: "low-talker",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "PocketSpeech", targets: ["PocketSpeech"]),
+        .library(name: "SpeechProvider", targets: ["SpeechProvider"]),
+        .library(name: "PocketSynthesis", targets: ["PocketSynthesis"]),
+        .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
+        .library(name: "PocketVoice", targets: ["PocketVoice"]),
         .library(name: "ModelStorage", targets: ["ModelStorage"]),
         .library(name: "LowTalkerCore", targets: ["LowTalkerCore"]),
         .library(name: "Grants", targets: ["Grants"]),
@@ -35,6 +40,17 @@ let package = Package(
     ],
     targets: [
         .target(name: "ModelStorage"),
+        .target(name: "PocketSpeech", dependencies: ["Identity", "SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
+        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis"]),
+        .target(name: "SpeechRender"),
+        .systemLibrary(name: "CExpat"),
+        .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),
+        .testTarget(name: "SpeechProviderTests", dependencies: ["SpeechProvider", "SpeechSynthesisFakes", "SpeechRender", "TestProbes"]),
+        .target(name: "SpeechSynthesis"),
+        .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
+        .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),
+        .testTarget(name: "PocketSynthesisTests", dependencies: ["PocketSynthesis", "SpeechSynthesis", "SpeechSynthesisFakes"], resources: [.copy("Fixtures")]),
+        .target(name: "PocketVoice", dependencies: ["ModelStorage"]),
         .testTarget(name: "ModelStorageTests", dependencies: ["ModelStorage"]),
         // [LAW:one-way-deps] Core knows nothing of the app; the app links it.
         // The names macOS keys LowTalker by. It depends on nothing, so the input method process and the app's
@@ -196,22 +212,24 @@ let package = Package(
         // The app links the core and loads the store its bundle carries, read-only, so the
         // graph and not the call sites is what says the app cannot download;
         // `AppLinksNoInstallerTests` reads this graph for that. [LAW:one-way-deps]
-        .target(name: "ModelInstall", dependencies: ["ModelStorage", "LowTalkerCore", "GrammaticalNumber", .product(name: "WhisperKit", package: "argmax-oss-swift")]),
+        .target(name: "ModelInstall", dependencies: ["PocketVoice", "ModelStorage", "LowTalkerCore", "GrammaticalNumber", .product(name: "WhisperKit", package: "argmax-oss-swift")]),
         // What the build runs to name, check, fetch and pack the model a bundle carries. Like
         // insertion-probe it is in no product, and project.yml never copies it into a bundle,
         // so nothing a person installs runs it. [LAW:one-way-deps]
-        .executableTarget(name: "model-tool", dependencies: ["ModelInstall", "LowTalkerCore", .product(name: "ArgumentParser", package: "swift-argument-parser")]),
+        .executableTarget(name: "model-tool", dependencies: ["PocketVoice","ModelInstall", "LowTalkerCore", .product(name: "ArgumentParser", package: "swift-argument-parser")]),
         .testTarget(name: "ModelToolTests", dependencies: ["model-tool", "ModelInstall", "LowTalkerCore"]),
         .testTarget(
             name: "ModelInstallTests",
             dependencies: [
+                "PocketVoice",
                 "ModelInstall",
                 "LowTalkerCore",
                 "TestProbes",
                 // The tokenizer-choice test holds the installer's mirror of WhisperKit's
                 // internal decision to WhisperKit's own functions.
                 .product(name: "WhisperKit", package: "argmax-oss-swift"),
-            ]
+            ],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "LowTalkerCoreTests",
@@ -232,6 +250,7 @@ let package = Package(
         ),
         // The speech gate replayed over the bench, for `make gate-replay`; `make test` builds it
         // and skips it. Its own target so nothing in the core's suite or Sources knows of it.
+        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
         .testTarget(name: "GateReplayTests", dependencies: ["LowTalkerCore"]),
     ]
 )

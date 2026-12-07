@@ -351,7 +351,55 @@ def vendored_component(identity, checkout, rule):
 
 # Where in its repo a model's weights are: a folder named for the model, in a repo holding
 # many (whisperkit-coreml), or the repo itself (FluidInference's Parakeet).
-LAYOUTS = {"model-folder", "repo"}
+LAYOUTS = {"model-folder", "repo", "voice-pack"}
+
+
+def voice_components(tool, model, rules, store):
+    """Recording credits come from the same catalog that selects the shipped embeddings."""
+    pack = json.loads(run(str(tool), ["voice-pack"], "the Pocket TTS pack"))
+    if pack["name"] != model or not pack["voices"]:
+        fail(f"{model}: voice-pack returned an empty or mismatched catalog")
+    origin = f"https://huggingface.co/{pack['repository']}/tree/{pack['revision']}"
+    root = f"models/{pack['repository']}"
+    entries = []
+    confirmed = []
+    for part, folder in [("weights", pack["checkpoint"]), ("encoder", pack["encoder"])]:
+        if rules[part]["repo"] != pack["repository"]:
+            fail(f"{model} {part}: rule disagrees with voice-pack repository")
+        licenses, properties = license_entry(f"{model} {part}", repository, rules[part])
+        if store is not None:
+            manifest = store / pack["store"] / "installed" / ("" if part == "weights" else part) / f"{model}.json"
+            if manifest.is_file():
+                expected = f"{root}/{folder}" if part == "weights" else root
+                if json.loads(manifest.read_text())["folder"] != expected:
+                    fail(f"{model} {part}: expected {expected} in {manifest}")
+                confirmed.append(f"{model} {part}")
+        entries.append({
+            "type": "machine-learning-model", "bom-ref": f"{origin}/{folder}",
+            "group": pack["repository"], "name": folder, "version": pack["revision"],
+            "licenses": licenses, "properties": properties,
+            "externalReferences": [{"type": "distribution", "url": f"{origin}/{folder}"}],
+        })
+    recordings = []
+    for voice in pack["voices"]:
+        source = voice["source"]
+        recordings.append(f"{voice['name']} — {source} ({voice['license']})\n{voice['url']}")
+    credits = "\n\n".join(recordings) + "\n"
+    (repository / "sbom/licenses/pocket-recordings.txt").write_text(credits)
+    # A source's license appears once in the notices, with every credited recording.
+    voices = sorted(pack["voices"], key=lambda row: (row["source"], row["license"]))
+    sources = []
+    for (source, license_id), group in itertools.groupby(voices, lambda row: (row["source"], row["license"])):
+        rows = list(group)
+        relative = {"CC-BY-4.0": "sbom/licenses/pocket-cc-by.txt", "CC0-1.0": "sbom/licenses/CC0-1.0.txt"}[license_id]
+        licenses, properties = license_entry(source, repository, {"license": license_id, "licenseFile": relative})
+        credit = "\n".join(f"{row['name']}: {row['url']}" for row in rows)
+        sources.append({"type": "data", "bom-ref": f"{origin}/recordings/{rows[0]['name']}",
+                        "name": source, "licenses": licenses, "properties": properties,
+                        "copyright": f"{source}. Recordings converted to Pocket TTS voice embeddings.\n{credit}",
+                        "externalReferences": [{"type": "distribution", "url": row["url"]} for row in rows]})
+    entries[0]["components"] = sources
+    return entries, confirmed
 
 
 def model_components(tool, rules, store):
@@ -383,6 +431,11 @@ def model_components(tool, rules, store):
         layout = need(rule["weights"], "layout", f"{model} weights")
         if layout not in LAYOUTS:
             fail(f"{model} weights: rules.json says layout {layout!r}, which is none of {', '.join(sorted(LAYOUTS))}")
+        if layout == "voice-pack":
+            voice_entries, verified = voice_components(tool, model, rule, store)
+            components.extend(voice_entries)
+            confirmed.extend(verified)
+            continue
         for part in parts[model]:
             kind = {"weights": "machine-learning-model", "tokenizer": "data", "spotter-encoder": "machine-learning-model", "spotter-head": "machine-learning-model"}[part]
             component = f"{model} {part}"

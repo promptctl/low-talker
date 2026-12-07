@@ -16,6 +16,8 @@ runs:
   steps:
     - id: model
       shell: bash
+      env:
+        VOICE_FILES: ${{ hashFiles('Sources/PocketVoice/**') }}
       run: |
         set -euo pipefail
         tool=$(make model-tool | tail -n 1)
@@ -23,5 +25,5 @@ runs:
         {
           echo "tool=$tool"
           echo "revision=$revision"
-          echo "key=model-store-$revision"
+          echo "key=model-store-$revision-$VOICE_FILES"
         } >> "$GITHUB_OUTPUT"
