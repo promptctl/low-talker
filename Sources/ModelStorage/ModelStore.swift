@@ -61,7 +61,9 @@ public struct ModelStore<Model: StoredModel>: Sendable {
     public func presence(of model: Model) throws -> Presence {
         // [LAW:one-source-of-truth] One rule for every engine: the model is whole when each
         // of its parts' manifests is, and each part's manifest says where that part is.
-        let recordings = try model.parts.map { part in (part, try recording(part, of: model)) }
+        let recordings = try manifests(for: model).map { part, url in
+            (part, try recording(part, at: url))
+        }
         let wholes = recordings.compactMap { part, recording in
             if case .whole(let manifest) = recording { (part, manifest) } else { nil }
         }
@@ -112,7 +114,10 @@ public struct ModelStore<Model: StoredModel>: Sendable {
     }
 
     package func recording(_ part: Model.Part, of model: Model) throws -> Recording {
-        let manifestURL = manifestURL(for: model, part)
+        try recording(part, at: manifestURL(for: model, part))
+    }
+
+    private func recording(_ part: Model.Part, at manifestURL: URL) throws -> Recording {
         let manifest: Manifest
         do {
             manifest = try Manifest(contentsOf: manifestURL)
@@ -130,10 +135,26 @@ public struct ModelStore<Model: StoredModel>: Sendable {
     /// tokenizer had a manifest already wrote it, and `installed/<part>/<model>.json`
     /// beside it for every other part. Kept per model rather than per part's repo: a model
     /// knows its own manifests' names without reading its weights.
-    package func manifestURL(for model: Model, _ part: Model.Part) -> URL {
+    private func manifests(for model: Model) throws -> [(Model.Part, URL)] {
+        let name = model.rawValue
+        let parts = model.parts
+        guard name.isPathStep, parts.contains(.weights),
+              Set(parts).count == parts.count, Set(parts.map(\.rawValue)).count == parts.count,
+              parts.allSatisfy({ $0.rawValue.isPathStep }) else {
+            throw ModelStoreError.invalidDescription(model: model, parts: parts)
+        }
         let installed = directory.appending(path: "installed")
-        let folder = part == .weights ? installed : installed.appending(component: part.rawValue)
-        return folder.appending(component: "\(model.rawValue).json")
+        return parts.map { part in
+            let folder = part == .weights ? installed : installed.appending(component: part.rawValue)
+            return (part, folder.appending(component: "\(name).json"))
+        }
+    }
+
+    package func manifestURL(for model: Model, _ part: Model.Part) throws -> URL {
+        guard let manifest = try manifests(for: model).first(where: { $0.0 == part }) else {
+            throw ModelStoreError.invalidDescription(model: model, parts: [part])
+        }
+        return manifest.1
     }
 
     public enum Presence: Sendable {
@@ -169,9 +190,12 @@ public enum ModelStoreError<Model: StoredModel>: Error, Equatable, CustomStringC
     /// A store that does not hold the model whole, with no source to make it whole from:
     /// the app's read-only carried store, verified in place. [LAW:no-silent-failure]
     case storeLacksModel(store: URL, model: Model, reason: String)
+    case invalidDescription(model: Model, parts: [Model.Part])
 
     public var description: String {
         switch self {
+        case .invalidDescription(let model, let parts):
+            "invalid store description for \(model.rawValue) with parts \(parts.map(\.rawValue))"
         case .storeLacksModel(let store, let model, let reason):
             "\(store.path) does not hold \(model) whole: \(reason)"
         }

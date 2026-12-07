@@ -78,7 +78,7 @@ public struct ScratchStore: ~Copyable {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try text.write(to: url, atomically: true, encoding: .utf8)
             }
-            let manifest = store.manifestURL(for: .parakeet(model), part)
+            let manifest = try store.manifestURL(for: .parakeet(model), part)
             try Manifest(recording: folder, relativeTo: root).write(to: manifest)
             folders[part] = folder
         }

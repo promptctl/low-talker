@@ -34,11 +34,12 @@ let package = Package(
         .package(url: "https://github.com/LebJe/TOMLKit.git", from: "0.6.0"),
     ],
     targets: [
+        .target(name: "ModelStorage"),
+        .testTarget(name: "ModelStorageTests", dependencies: ["ModelStorage"]),
         // [LAW:one-way-deps] Core knows nothing of the app; the app links it.
         // The names macOS keys LowTalker by. It depends on nothing, so the input method process and the app's
         // upper layers can both read it without either depending on the other.
         // [LAW:one-way-deps]
-        .target(name: "ModelStorage"),
         .target(name: "Identity"),
         .testTarget(name: "IdentityTests", dependencies: ["Identity", "Insertion"]),
         // A count told with its noun in the number the count takes. It depends on nothing, so

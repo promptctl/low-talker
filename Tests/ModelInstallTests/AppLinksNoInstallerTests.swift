@@ -128,6 +128,7 @@ private let repository = URL(fileURLWithPath: #filePath)
 
     @Test func modelStorageHasNoPackageDependencies() async throws {
         let graph = try await Self.package()
+        #expect(graph.products["ModelStorage"] == ["ModelStorage"])
         #expect(try #require(graph.targets["ModelStorage"]).isEmpty)
     }
 
