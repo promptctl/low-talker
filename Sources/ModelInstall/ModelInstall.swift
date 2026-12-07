@@ -1,6 +1,7 @@
 import Foundation
 import GrammaticalNumber
 import LowTalkerCore
+import struct ModelStorage.Manifest
 import WhisperKit
 
 /// Making a store whole: the write side of `ModelStore`, in the module only the build's

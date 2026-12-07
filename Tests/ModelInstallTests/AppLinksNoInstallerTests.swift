@@ -40,13 +40,13 @@ private let repository = URL(fileURLWithPath: #filePath)
         let graph = try targets.map { target in
             let dependencies = try #require(target["dependencies"] as? [[String: Any]])
             // A dependency is one of `byName`, `target` or `product`, each holding the name
-            // first. Only a package target of this package is an edge here: a product of
-            // another package is where the walk stops.
+            // first. Keep foreign product names as leaves so a graph check can also
+            // detect a target that links one directly.
             let named = try dependencies.map { dependency -> String? in
                 let value = try #require(dependency.values.first as? [Any], "unrecognised dependency \(dependency)")
                 return value.first as? String
             }
-            return (try #require(target["name"] as? String), Set(named.compactMap { $0 }).intersection(names))
+            return (try #require(target["name"] as? String), Set(named.compactMap { $0 }))
         }
         let products = try #require(manifest["products"] as? [[String: Any]]).map { product in
             (try #require(product["name"] as? String), try #require(product["targets"] as? [String]))
@@ -124,6 +124,12 @@ private let repository = URL(fileURLWithPath: #filePath)
         let message = String(decoding: try Data(contentsOf: errors), as: UTF8.self)
         try #require(status == 0, "\(tool) \(arguments.joined(separator: " ")) exited \(status): \(message)")
         return data
+    }
+
+    @Test func modelStorageHasNoPackageDependencies() async throws {
+        let graph = try await Self.package()
+        #expect(graph.products["ModelStorage"] == ["ModelStorage"])
+        #expect(try #require(graph.targets["ModelStorage"]).isEmpty)
     }
 
     @Test func nothingTheProjectBuildsReachesTheInstaller() async throws {
