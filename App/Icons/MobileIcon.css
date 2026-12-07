@@ -1,0 +1,9 @@
+/* iOS masks the square icon itself. Extend the existing gradient to its edges. */
+#background {
+    x: 0;
+    y: 0;
+    width: 1024px;
+    height: 1024px;
+    rx: 0;
+    ry: 0;
+}

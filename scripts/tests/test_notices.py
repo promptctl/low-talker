@@ -23,12 +23,28 @@ def spdx(id, text=None):
 
 
 class NoticesTests(unittest.TestCase):
-    def write(self, *components):
+    def write(self, *components, group=None):
         with tempfile.TemporaryDirectory() as directory:
             bom, output = Path(directory) / "bom.cdx.json", Path(directory) / "notices.txt"
             bom.write_text(json.dumps({"bomFormat": "CycloneDX", "components": list(components)}))
-            result = subprocess.run([str(generator), str(bom), str(output)], capture_output=True, text=True)
+            args = [str(generator), str(bom), str(output)]
+            if group is not None:
+                args.append(group)
+            result = subprocess.run(args, capture_output=True, text=True)
             return result, output.read_text() if output.exists() else None
+
+    def test_selected_group_carries_nested_credits_and_rejects_unknown_groups(self):
+        recording = library("reader", "1", spdx("CC0-1.0", "recording license"))
+        model = dict(library("model", "1", spdx("MIT", "model license"), vendored=[recording]), group="voices")
+        desktop = library("desktop", "1", spdx("MIT", "desktop license"))
+        result, notices = self.write(model, desktop, group="voices")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("model license", notices)
+        self.assertIn("recording license", notices)
+        self.assertNotIn("desktop license", notices)
+        result, notices = self.write(model, group="unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(notices)
 
     def test_every_component_and_its_text_is_written_vendored_ones_included(self):
         result, notices = self.write(library("host", "1.0", spdx("MIT", "Copyright (c) Host\n"),

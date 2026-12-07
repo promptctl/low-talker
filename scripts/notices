@@ -2,7 +2,7 @@
 """Writes the notices a release carries: every component the SBOM lists, with the full
 license text and copyright notices it ships under.
 
-    scripts/notices <sbom.cdx.json> <output.txt>
+    scripts/notices <sbom.cdx.json> <output.txt> [component group]
 
 MIT asks for its copyright notice and permission text to travel with the binary, and
 Apache-2.0 section 4(d) for the attribution in a package's NOTICE file; the SBOM carries
@@ -50,15 +50,21 @@ def sections(components, within=""):
 
 
 def main():
-    if len(sys.argv) != 3:
-        fail("usage: scripts/notices <sbom.cdx.json> <output.txt>")
+    if len(sys.argv) not in (3, 4):
+        fail("usage: scripts/notices <sbom.cdx.json> <output.txt> [component group]")
     try:
         bom = json.loads(Path(sys.argv[1]).read_text())
     except (OSError, ValueError) as error:
         fail(f"{sys.argv[1]} cannot be read as JSON ({error})")
     if not bom.get("components"):
         fail(f"{sys.argv[1]} lists no components, so there is nothing to give notice of")
-    written, missing = sections(bom["components"])
+    components = bom["components"]
+    if len(sys.argv) == 4:
+        group = sys.argv[3]
+        components = [component for component in components if component.get("group") == group]
+        if not components:
+            fail(f"{sys.argv[1]} lists no components in group {group}")
+    written, missing = sections(components)
     if missing:
         fail(f"{sys.argv[1]} carries no license text for {'; '.join(missing)}; name a licenseFile in sbom/rules.json and run `make sbom`")
     app = bom.get("metadata", {}).get("component", {})

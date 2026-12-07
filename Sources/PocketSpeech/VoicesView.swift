@@ -5,6 +5,10 @@ import SpeechSynthesis
 import SwiftUI
 import Synchronization
 import UniformTypeIdentifiers
+#if os(iOS)
+import Identity
+import QuickLook
+#endif
 
 /// App-only playback. A voice can be auditioned while it is hidden from the OS.
 @MainActor final class Audition: ObservableObject {
@@ -50,6 +54,9 @@ public struct VoicesView: View {
     @State private var recording: RecordingChoice?
     @State private var choosingFiles = false
     @State private var importing: String?
+    #if os(iOS)
+    @State private var credits: URL?
+    #endif
     @StateObject private var audition = Audition()
     @Environment(\.openURL) private var openURL
 
@@ -132,6 +139,11 @@ public struct VoicesView: View {
                         if !opened { error = "Couldn’t open System Settings." }
                     }
                 }
+                #elseif os(iOS)
+                Button("Voice credits and licenses") {
+                    credits = Bundle.main.url(forResource: Notices.resource, withExtension: nil)
+                }
+                .quickLookPreview($credits)
                 #endif
             }
             .padding([.horizontal, .bottom])
