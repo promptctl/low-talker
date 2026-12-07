@@ -59,6 +59,10 @@ import Testing
     #expect(unit.speechVoices.map(\.name) == ["one"])
     try selection.set(voices[1].identifier, visible: true, default: voices[0].identifier)
     #expect(unit.speechVoices.map(\.name) == ["one", "two"])
+    try selection.setEnabled(false)
+    #expect(unit.speechVoices.isEmpty)
+    try SystemVoiceSelection(domain: domain).setEnabled(true)
+    #expect(unit.speechVoices.map(\.name) == ["one", "two"])
     let request = AVSpeechSynthesisProviderRequest(ssmlRepresentation: "<speak>Hello &amp; goodbye!</speak>", voice: unit.speechVoices[1])
     unit.synthesizeSpeechRequest(request)
     let render = unit.renderBlock

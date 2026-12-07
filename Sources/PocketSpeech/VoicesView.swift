@@ -47,6 +47,7 @@ public struct VoicesView: View {
     @State private var library: PocketSpeech?
     @State private var voices: [ProviderVoice] = []
     @State private var enabled: Set<String> = []
+    @State private var showSystemVoices = true
     @State private var error: String?
     @State private var recording: RecordingChoice?
     @StateObject private var audition = Audition()
@@ -76,6 +77,13 @@ public struct VoicesView: View {
                     .disabled(library == nil)
             }
             .padding([.horizontal, .top])
+            Toggle("Show LowTalker voices in the system voice list", isOn: Binding(
+                get: { showSystemVoices }, set: { flag in
+                    do { try preference.setEnabled(flag); showSystemVoices = flag; error = nil }
+                    catch { self.error = error.localizedDescription }
+                }))
+                .toggleStyle(.switch)
+                .padding(.horizontal)
             if let error { Text(error).foregroundStyle(.red).padding(.horizontal) }
             List(voices, id: \.identifier) { voice in
                 HStack {
@@ -99,6 +107,7 @@ public struct VoicesView: View {
                     .labelsHidden()
                     #endif
                     .accessibilityLabel("Show " + voice.name + " in system voices")
+                    .disabled(!showSystemVoices)
                     if let id = voice.recordingID {
                         Menu {
                             Button("Record a new take…") { edit(id) }
@@ -154,6 +163,7 @@ public struct VoicesView: View {
 
     private func reload() {
         do {
+            showSystemVoices = try preference.isEnabled()
             let library = try load()
             let voices = try library.voices()
             enabled = try preference.selected(default: ProviderVoice.defaultIdentifier(in: voices))
