@@ -40,7 +40,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "ModelStorage"),
-        .target(name: "PocketSpeech", dependencies: ["SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
+        .target(name: "PocketSpeech", dependencies: ["Identity", "SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
+        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis"]),
         .target(name: "SpeechRender"),
         .systemLibrary(name: "CExpat"),
         .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),

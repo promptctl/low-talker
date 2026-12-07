@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import ModelStorage
+import os
 import PocketSynthesis
 import PocketVoice
 import SpeechProvider
@@ -11,6 +12,7 @@ import SpeechSynthesis
 public struct PocketSpeech: Sendable {
     private let installed: InstalledModel<PocketPack>
     private let resources: URL
+    let recordings: Result<RecordedVoices, Error>
 
     public init(bundle: Bundle) throws {
         guard let resources = bundle.resourceURL else {
@@ -19,6 +21,7 @@ public struct PocketSpeech: Sendable {
         let root = resources.appending(path: ModelStore<PocketPack>.carriedResourceName).appending(path: PocketPack.sourceDirectory)
         installed = try ModelStore<PocketPack>(directory: root).installedModel(.english)
         self.resources = resources
+        recordings = Result { try RecordedVoices.live() }
     }
 
     public static func inContainingApp(_ app: Bundle) throws -> Self {
@@ -44,7 +47,20 @@ public struct PocketSpeech: Sendable {
                 try VoiceConditioning(snapshot: Data(contentsOf: cosette, options: .mappedIfSafe), level: VoiceLevel(decibels: 8.77))
             })
         }
+        do {
+            let store = try recordings.get()
+            list += try store.sources().map { store.provider(for: $0, make: encode) }
+        } catch {
+            Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("recorded_voice_catalog_unavailable code=\((error as NSError).code)")
+        }
         return list
     }
+    func encode(_ recording: VoiceRecording) async throws -> VoiceConditioning {
+        try Task.checkCancellation()
+        let result = try await PocketVoiceEncoder(installed).encode(recording)
+        try Task.checkCancellation()
+        return try await result.calibrated(using: synthesizer())
+    }
+
     public func synthesizer() throws -> PocketSynthesizer { try PocketSynthesizer(installed) }
 }

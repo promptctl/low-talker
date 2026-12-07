@@ -48,6 +48,7 @@ public struct VoicesView: View {
     @State private var voices: [ProviderVoice] = []
     @State private var enabled: Set<String> = []
     @State private var error: String?
+    @State private var recording: RecordingChoice?
     @StateObject private var audition = Audition()
     @Environment(\.openURL) private var openURL
 
@@ -68,7 +69,13 @@ public struct VoicesView: View {
 
     public var body: some View {
         VStack(alignment: .leading) {
-            Text("Voices").font(.title).padding([.horizontal, .top])
+            HStack {
+                Text("Voices").font(.title)
+                Spacer()
+                Button("Record a voice…") { audition.stop(); recording = RecordingChoice(previous: nil) }
+                    .disabled(library == nil)
+            }
+            .padding([.horizontal, .top])
             if let error { Text(error).foregroundStyle(.red).padding(.horizontal) }
             List(voices, id: \.identifier) { voice in
                 HStack {
@@ -88,7 +95,17 @@ public struct VoicesView: View {
                             } catch { self.error = error.localizedDescription }
                         }))
                     .toggleStyle(.switch)
+                    #if os(iOS)
+                    .labelsHidden()
+                    #endif
                     .accessibilityLabel("Show " + voice.name + " in system voices")
+                    if let id = voice.recordingID {
+                        Menu {
+                            Button("Record a new take…") { edit(id) }
+                            Button("Delete voice", role: .destructive) { remove(id, identifier: voice.identifier) }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("Manage " + voice.name)
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -103,16 +120,46 @@ public struct VoicesView: View {
             }
             .padding([.horizontal, .bottom])
         }
-        .onAppear {
-            do {
-                let library = try load()
-                let voices = try library.voices()
-                enabled = try preference.selected(default: ProviderVoice.defaultIdentifier(in: voices))
-                self.library = library
-                self.voices = voices
-                error = nil
-            } catch { self.error = "Couldn’t load voices. " + error.localizedDescription }
+        .sheet(item: $recording) { choice in
+            if let library {
+                RecordVoiceView(library: library, choice: choice) { made in
+                    reload()
+                    audition.play(made, library: library) { error = $0.localizedDescription }
+                }
+            }
         }
+        .onAppear { reload() }
         .onDisappear { audition.stop() }
+    }
+
+    private func edit(_ id: UUID) {
+        do {
+            guard let library, let previous = try library.recordings.get().sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
+            audition.stop()
+            recording = RecordingChoice(previous: previous)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func remove(_ id: UUID, identifier: String) {
+        do {
+            guard let library else { throw VoiceLibraryError.unavailable }
+            let store = try library.recordings.get()
+            guard let voice = try store.sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
+            audition.stop()
+            try store.remove(voice)
+            defer { AVSpeechSynthesisProviderVoice.updateSpeechVoices(); reload() }
+            try preference.set(identifier, visible: false, default: ProviderVoice.defaultIdentifier(in: voices))
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func reload() {
+        do {
+            let library = try load()
+            let voices = try library.voices()
+            enabled = try preference.selected(default: ProviderVoice.defaultIdentifier(in: voices))
+            self.library = library
+            self.voices = voices
+            error = nil
+        } catch { self.error = "Couldn’t load voices. " + error.localizedDescription }
     }
 }
