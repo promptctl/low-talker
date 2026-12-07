@@ -87,85 +87,80 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
 })
 
 @Suite struct TDTDecodingTests {
-    /// A frame per 80 ms, each its own window position.
-    static func window(frames: Int, from start: Int = 0) -> EncodedWindow {
-        EncodedWindow(frames: (0..<frames).map { EncodedFrame(features: [Float(start + $0 * ParakeetWindow.frameSamples)]) })
+    /// `count` frames from frame `first` on, each frame's feature the sample it starts at.
+    static func frames(_ count: Int, from first: Int = 0) -> EncodedFrames {
+        EncodedFrames(first: first, frames: (first..<first + count).map { EncodedFrame(features: [Float($0 * ParakeetWindow.frameSamples)]) })
     }
 
-    /// The samples `frames` whole frames span.
-    static func span(frames: Int, from start: Int = 0) -> Range<Int> {
-        start..<start + frames * ParakeetWindow.frameSamples
+    /// One decode of `count` frames over `network` from the utterance's start.
+    static func decode(_ network: ScriptedNetwork, frames count: Int) throws -> (tokens: [TDTDecoding.EmittedToken], frontier: TDTDecoding.Frontier, facts: ParakeetPassFacts) {
+        var facts = ParakeetPassFacts()
+        let (tokens, frontier) = try TDTDecoding(network: network).decode(Self.frames(count), from: .start(network), facts: &facts)
+        return (tokens, frontier, facts)
     }
 
     /// A token is emitted at its frame and fed to the predictor; a blank is not; decoding starts
     /// from the blank as the start symbol.
     @Test func aTokenIsEmittedAtItsFrameAndFedOn() throws {
         let network = ScriptedNetwork(spoken: [2_560: (300, 1)])
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 4), over: Self.span(frames: 4))
-        #expect(decoding.tokens == [.init(id: 300, sample: 2_560, probability: 0.5)])
+        let decoded = try Self.decode(network, frames: 4)
+        #expect(decoded.tokens == [.init(id: 300, sample: 2_560, probability: 0.5)])
         #expect(network.log.fed.withLock { $0 } == [ParakeetWindow.blank, 300])
-        #expect(decoding.facts == ParakeetPassFacts(samples: 0, windows: 1, frames: 4, blanks: 3, tokens: 1, forcedAdvances: 0))
+        #expect(decoded.facts == ParakeetPassFacts(blanks: 3, tokens: 1, forcedAdvances: 0))
     }
 
     /// A duration skips the frames it covers: the joint is asked nothing about them.
     @Test func aDurationSkipsTheFramesItCovers() throws {
         let network = ScriptedNetwork(spoken: [0: (300, 3)])
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 5), over: Self.span(frames: 5))
+        _ = try Self.decode(network, frames: 5)
         // Frame 0 emits and covers frames 1 and 2 (duration 3 frames); frames 3 and 4 are blanks.
         #expect(network.log.handed.withLock { $0.count } == 3)
     }
 
     /// A blank whose duration is 0 would never move, so it moves one frame.
     @Test func aBlankAlwaysMovesOn() throws {
-        let network = ScriptedNetwork(silence: JointStep(token: ParakeetWindow.blank, probability: 1, duration: 0))
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 3), over: Self.span(frames: 3))
-        #expect(decoding.facts.blanks == 3)
+        let decoded = try Self.decode(ScriptedNetwork(silence: JointStep(token: ParakeetWindow.blank, probability: 1, duration: 0)), frames: 3)
+        #expect(decoded.facts.blanks == 3)
     }
 
     /// A frame that keeps emitting at duration 0 is left after `maxSymbolsPerFrame` tokens, and the
     /// count starts again at the next frame.
     @Test func aFrameIsLeftAfterTheMostTokensItMayEmit() throws {
-        let network = ScriptedNetwork(silence: JointStep(token: 300, probability: 0.9, duration: 0))
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 2), over: Self.span(frames: 2))
-        #expect(decoding.tokens.count == 2 * ParakeetWindow.maxSymbolsPerFrame)
-        #expect(decoding.facts.forcedAdvances == 2)
+        let decoded = try Self.decode(ScriptedNetwork(silence: JointStep(token: 300, probability: 0.9, duration: 0)), frames: 2)
+        #expect(decoded.tokens.count == 2 * ParakeetWindow.maxSymbolsPerFrame)
+        #expect(decoded.facts.forcedAdvances == 2)
     }
 
-    /// The predictor's state carries across a pass's windows: the second window's joint is handed
-    /// the prediction the first window's last token left.
-    @Test func thePredictionCarriesAcrossWindows() throws {
-        let network = ScriptedNetwork(spoken: [1_280: (301, 1)])
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 2), over: Self.span(frames: 2))
-        try decoding.decode(Self.window(frames: 1, from: 2_560), over: Self.span(frames: 1, from: 2_560))
-        #expect(network.log.handed.withLock { $0 }.last == 301)
-        #expect(decoding.facts.windows == 2)
+    /// The tokens of a decode stopped at any frame and resumed from the frontier it left are the
+    /// tokens of one decode, and so is where they stop, as a stream's passes decode an utterance:
+    /// a token whose duration runs past where the first decode stopped carries its frontier past
+    /// it, and two tokens on one frame stay on it.
+    @Test func resumingAtAnyFrameDecodesAsOneDecode() throws {
+        let network = ScriptedNetwork(spoken: [1_280: (300, 4), 7_680: (301, 0), 7_681: (305, 2), 11_520: (302, 1)])
+        let whole = try Self.decode(network, frames: 12)
+        #expect(whole.tokens.map(\.id) == [300, 301, 305, 302])
+        for stop in 0...12 {
+            var facts = ParakeetPassFacts()
+            let decoding = TDTDecoding(network: network)
+            let first = try decoding.decode(Self.frames(12).before(stop), from: .start(network), facts: &facts)
+            let rest = try decoding.decode(Self.frames(12), from: first.frontier, facts: &facts)
+            #expect(first.tokens + rest.tokens == whole.tokens, "stopped at frame \(stop)")
+            #expect(rest.frontier == whole.frontier, "stopped at frame \(stop)")
+        }
     }
 
-    /// The encoder's frame starting at a window's end is the next window's first, so it is
-    /// decoded once: a token there is emitted once, by the next window.
-    @Test func theFrameAtASeamIsDecodedOnce() throws {
-        let network = ScriptedNetwork(spoken: [2_560: (300, 1)])
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 3), over: Self.span(frames: 2))
-        try decoding.decode(Self.window(frames: 2, from: 2_560), over: Self.span(frames: 2, from: 2_560))
-        #expect(decoding.tokens == [.init(id: 300, sample: 2_560, probability: 0.5)])
-        #expect(decoding.facts.frames == 4)
-    }
-
-    /// A duration that runs past a window's last frame covers the next window's first frames, as
-    /// it would any other frames: the joint is asked nothing about them.
-    @Test func aDurationCarriesAcrossASeam() throws {
+    /// A duration that runs past where a decode stops carries its frontier past it: resumed, the
+    /// joint is asked nothing about the frames it covers.
+    @Test func aDurationCarriesTheFrontierPastWhereADecodeStops() throws {
         let network = ScriptedNetwork(spoken: [1_280: (300, 4)])
-        var decoding = try TDTDecoding(network: network)
-        try decoding.decode(Self.window(frames: 2), over: Self.span(frames: 2))
-        try decoding.decode(Self.window(frames: 4, from: 2_560), over: Self.span(frames: 4, from: 2_560))
-        // Frame 1 emits and covers frames 2 through 4, the second window's first three.
-        #expect(network.log.handed.withLock { $0.count } == 3)
+        var facts = ParakeetPassFacts()
+        let decoding = TDTDecoding(network: network)
+        let first = try decoding.decode(Self.frames(6).before(2), from: .start(network), facts: &facts)
+        #expect(first.frontier.frame == 5)
+        let asked = network.log.handed.withLock { $0.count }
+        _ = try decoding.decode(Self.frames(6), from: first.frontier, facts: &facts)
+        // Frame 1 emits and covers frames 2 through 4; only frame 5 is left to ask about.
+        #expect(network.log.handed.withLock { $0.count } == asked + 1)
     }
 
     /// A hold that wants the engine cancels a decode between frames.
@@ -173,8 +168,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         let network = ScriptedNetwork()
         let decoding = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            var decoding = try TDTDecoding(network: network)
-            try decoding.decode(Self.window(frames: 4), over: Self.span(frames: 4))
+            _ = try Self.decode(network, frames: 4)
         }
         await #expect {
             try await decoding.value
@@ -186,8 +180,9 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
 
     /// A duration index past the model's durations fails the reading by name.
     @Test func aDurationPastTheDurationsIsRefused() throws {
-        var decoding = try TDTDecoding(network: ScriptedNetwork(silence: JointStep(token: ParakeetWindow.blank, probability: 1, duration: 5)))
-        #expect(throws: ParakeetReadingError.durationOutOfRange(5)) { try decoding.decode(Self.window(frames: 1), over: Self.span(frames: 1)) }
+        #expect(throws: ParakeetReadingError.durationOutOfRange(5)) {
+            try Self.decode(ScriptedNetwork(silence: JointStep(token: ParakeetWindow.blank, probability: 1, duration: 5)), frames: 1)
+        }
     }
 
     /// [LAW:nothing-unseen] Every count, zeros included, is on the pass's line.
@@ -268,6 +263,36 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         #expect(spans.dropLast().allSatisfy { $0.count >= ParakeetWindow.samples - AudioClip.sampleCount(for: 2) - ParakeetWindow.frameSamples })
         #expect(spans.last?.upperBound == 700_000)
     }
+
+    /// Audio the encoder takes whole is one window, handed all of it, from the utterance's first
+    /// sample, whichever frame it is read from: the audio before that frame is context.
+    @Test func audioOneWindowHoldsIsHandedWhole() {
+        #expect(ParakeetWindow.windows(of: [Float](repeating: 0.1, count: 100_000), from: 3) == [EncoderWindow(input: 0..<100_000, frames: 3..<79)])
+    }
+
+    /// Longer audio is read in windows whose frames run on from one to the next with none
+    /// missed or read twice, each handed at most what the encoder takes, ending where its frames
+    /// do and starting on the frame grid, so its frames are the utterance's.
+    @Test func longAudioIsReadInWindowsThatTileItsFrames() {
+        var samples = [Float](repeating: 0.5, count: 400_000)
+        let pause = 180 * ParakeetWindow.frameSamples
+        for index in pause..<pause + ParakeetWindow.frameSamples { samples[index] = 0 }
+        let windows = ParakeetWindow.windows(of: samples, from: 4)
+        #expect(windows.map(\.frames) == [4..<180, 180..<ParakeetWindow.frames(before: 400_000)])
+        #expect(windows.map(\.input.upperBound) == [pause, 400_000])
+        #expect(windows.allSatisfy { $0.input.count <= ParakeetWindow.samples && $0.input.lowerBound % ParakeetWindow.frameSamples == 0 })
+        #expect(windows.allSatisfy { $0.input.lowerBound / ParakeetWindow.frameSamples <= $0.frames.lowerBound })
+    }
+
+    /// The encoder's rows for a window are read from the frame its input starts at; an encoder
+    /// that returned too few is refused by name.
+    @Test func aWindowKeepsTheRowsOfItsFramesOrIsRefused() throws {
+        let window = EncoderWindow(input: 2_560..<12_800, frames: 5..<10)
+        #expect(try window.kept(Array(0..<9), by: "Encoder") == [3, 4, 5, 6, 7])
+        #expect(throws: ParakeetLoadError.interface(model: "Encoder", "it returned 7 frames for 10240 samples, where 8 start in them")) {
+            try window.kept(Array(0..<7), by: "Encoder")
+        }
+    }
 }
 
 @Suite struct ParakeetReaderTests {
@@ -276,8 +301,8 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
     /// The prefix a pass starts from: " two", confirmed over the frame at the cut.
     static let prefix = [Transcript.Word(text: " two", time: AudioClip.duration(for: cut)...AudioClip.duration(for: cut + ParakeetWindow.frameSamples), confidence: 0.5)]
 
-    static func reader(_ spoken: [Int: (token: Int, duration: Int)], spotter: ScriptedSpotter = ScriptedSpotter()) -> ParakeetReader {
-        ParakeetReader(network: ScriptedNetwork(spoken: spoken), vocabulary: vocabulary, spotter: spotter, tokenizer: spotterTokenizer)
+    static func reader(_ spoken: [Int: (token: Int, duration: Int)], spotter: ScriptedSpotter = ScriptedSpotter()) throws -> ParakeetReader {
+        try ParakeetReader(network: ScriptedNetwork(spoken: spoken), vocabulary: vocabulary, spotter: spotter, tokenizer: spotterTokenizer)
     }
 
     static func read(_ spoken: [Int: (token: Int, duration: Int)], prefix: [Transcript.Word] = Self.prefix, spotter: ScriptedSpotter = ScriptedSpotter(), told terms: [String] = []) throws -> [Transcript.Word] {
@@ -294,7 +319,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         let spoken = [Self.cut: (301, 1), Self.frame(3): (302, 0), Self.frame(3) + 1: (305, 1), Self.frame(6): (303, 1)]
         let spotter = ScriptedSpotter(said: [Self.frame(3): 5, Self.frame(4): 5])
         #expect(try Self.read(spoken, spotter: spotter, told: ["Zed"]).map(\.text) == [" two", " Zed.", " four"])
-        #expect(spotter.log.windows.withLock { $0 } == [Self.samples.count - (Self.cut - ParakeetReader.leadIn)])
+        #expect(spotter.log.windows.withLock { $0 } == [Self.samples.count])
         let bare = ScriptedSpotter(said: [Self.frame(3): 5, Self.frame(4): 5])
         #expect(try Self.read(spoken, spotter: bare).map(\.text) == [" two", " three.", " four"])
         #expect(bare.log.windows.withLock { $0 }.isEmpty)
@@ -304,7 +329,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
     /// the ends its search found, and the terms the greedy reading outscored. No term searches
     /// nothing, and the line says so with zeros.
     @Test func aPassCountsWhatTheSpotterDid() throws {
-        let reader = Self.reader([:], spotter: ScriptedSpotter(said: [Self.frame(3): 5, Self.frame(4): 5]))
+        let reader = try Self.reader([:], spotter: ScriptedSpotter(said: [Self.frame(3): 5, Self.frame(4): 5]))
         var facts = ParakeetPassFacts()
         let spotted = try reader.spot(Self.samples, from: 0, hearing: try spotterTokenizer.terms(Vocabulary([try Vocabulary.Term("Zed")])), facts: &facts)
         #expect(spotted.map { $0.words.map(\.text) } == [[" Zed"]])
@@ -364,7 +389,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
     /// A pass that starts at the utterance's first sample has no lead-in to read before it, and
     /// decodes no frame past its audio.
     @Test func aPassFromTheStartReadsFromTheStart() throws {
-        let reader = Self.reader([0: (300, 1)])
+        let reader = try Self.reader([0: (300, 1)])
         let (tokens, facts) = try reader.decode([Float](repeating: 0.1, count: 12_800), from: 0)
         #expect(tokens.map(\.id) == [300])
         #expect(facts == ParakeetPassFacts(samples: 12_800, windows: 1, frames: 10, blanks: 9, tokens: 1, forcedAdvances: 0))
@@ -386,7 +411,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
     static let network = ScriptedNetwork(spoken: [1_280: (300, 1), 5_120: (301, 1), 8_960: (302, 1), 12_800: (303, 1)])
 
     static let contract = EngineContract(engine: { turns in
-        let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: turns)
+        let engine = try ParakeetTranscriber(model: .parakeet(.tdtV3), network: network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: turns)
         return (engine, engine.served)
     }, speech: speech, refused: Vocabulary([try! Vocabulary.Term("Zoë")]))
 
@@ -397,14 +422,14 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
 
     /// The whole road through the engine: the clip's words, in order, each once.
     @Test func aClipIsHeardAsItsWords() async throws {
-        let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
+        let engine = try ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
         let heard = try await engine.transcribe(Self.speech, expecting: .empty)
         #expect(heard.transcript.text == " one two three four")
     }
 
     /// Parakeet takes no prompt, so a press heard on it follows none of the field's text, and says so.
     @Test func itFollowsNoneOfTheTextBeforeTheCursor() async throws {
-        let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
+        let engine = try ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
         let prompted = try await engine.prompted(expecting: .empty, following: "Thanks for the notes, and")
         #expect(prompted.followed == 0)
         #expect(try await prompted.transcribe(Self.speech.streamed, partial: { _ in }).transcript.text == " one two three four")
@@ -412,8 +437,8 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
 
     /// A term the spotter's tokenizer cannot spell is refused before any audio is taken in, by the
     /// rule the config refuses it with.
-    @Test func aTermTheSpotterCannotSpellIsRefused() async {
-        let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
+    @Test func aTermTheSpotterCannotSpellIsRefused() async throws {
+        let engine = try ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
         let result = await Result { () async throws(TranscriptionFailure) in try await engine.transcribe(Self.speech, expecting: Vocabulary([try! Vocabulary.Term("Zoë")])) }
         guard case .failure(.vocabulary(.unspellable(term: "Zoë", piece: "o"))) = result else {
             Issue.record("a term was answered \(result)")

@@ -10,42 +10,44 @@
 /// `maxSymbolsPerFrame` tokens is left.
 ///
 /// [LAW:effects-at-boundaries] The network is a port, so every rule here is tested against a
-/// scripted one. The predictor's state, its last prediction and the frames the last token's
-/// duration covers carry across the windows of one pass: a window boundary is where the
-/// encoder's input is cut, not where speech stops.
+/// scripted one. A decode starts from a frontier, the frame the decode before it stopped at and
+/// what the predictor said there, and hands back the frontier it stops at. So an utterance's
+/// frames decode to the same tokens in one decode or in many, each resuming where the last
+/// stopped, as a stream's passes do: a decode's end is where it stops reading, not where speech
+/// stops, and a duration that runs past it carries the frontier past it too.
 struct TDTDecoding {
-    private let network: any ParakeetNetwork
-    private var prediction: Prediction
-    private var state: PredictorState
-    private(set) var tokens: [EmittedToken] = []
-    private(set) var facts = ParakeetPassFacts()
-    /// Frames at the start of the next window that the last token's duration already covers.
-    private var covered = 0
+    let network: any ParakeetNetwork
 
-    /// A token the joint emitted, at the sample its frame starts, counted from the pass's
-    /// first sample.
+    /// A token the joint emitted, at the sample its frame starts at, on the utterance's frame grid.
     struct EmittedToken: Equatable, Sendable {
         let id: Int
         let sample: Int
         let probability: Float
     }
 
-    /// Starts from the blank as the start symbol, with the predictor's state at rest.
-    init(network: any ParakeetNetwork) throws {
-        self.network = network
-        (prediction, state) = try network.predict(ParakeetWindow.blank, from: network.startState)
+    /// Where one decode stopped and the next resumes: the first frame it did not decode, and the
+    /// predictor's output after the last token it emitted, with the state that token left.
+    struct Frontier: Equatable, Sendable {
+        let frame: Int
+        let prediction: Prediction
+        let state: PredictorState
+
+        /// The utterance's first frame, with the blank as the start symbol and the predictor's
+        /// state at rest.
+        static func start(_ network: any ParakeetNetwork) throws -> Frontier {
+            let (prediction, state) = try network.predict(ParakeetWindow.blank, from: network.startState)
+            return Frontier(frame: 0, prediction: prediction, state: state)
+        }
     }
 
-    /// Decodes the frames of the window encoded from `span` of the pass's samples. A frame is
-    /// the window's whose span holds the sample it starts at: the encoder also returns the
-    /// frame starting at the span's end, which the next window decodes as its first.
-    mutating func decode(_ window: EncodedWindow, over span: Range<Int>) throws {
-        let frames = window.frames.prefix(ParakeetWindow.frames(startedBy: span))
-        facts.windows += 1
-        facts.frames += frames.count
-        var frame = covered
+    /// The tokens of `frames` from `frontier` on, and the frontier they leave, adding what the
+    /// decode did to `facts`.
+    func decode(_ frames: EncodedFrames, from frontier: Frontier, facts: inout ParakeetPassFacts) throws -> (tokens: [EmittedToken], frontier: Frontier) {
+        precondition(frames.first <= frontier.frame, "frames from \(frames.first) on cannot resume a decode at frame \(frontier.frame)")
+        var (frame, prediction, state) = (frontier.frame, frontier.prediction, frontier.state)
+        var tokens: [EmittedToken] = []
         var emittedHere = 0
-        while frame < frames.count {
+        while frame < frames.end {
             // A hold that wants the engine cancels the decode between frames, and the turns run it
             // again; a call already on the compute units finishes.
             if Task.isCancelled { throw TranscriptionFailure.cancelled }
@@ -58,8 +60,7 @@ struct TDTDecoding {
                 facts.blanks += 1
                 advance = max(advance, 1)
             } else {
-                tokens.append(EmittedToken(id: step.token, sample: span.lowerBound + frame * ParakeetWindow.frameSamples, probability: step.probability))
-                facts.tokens += 1
+                tokens.append(EmittedToken(id: step.token, sample: frame * ParakeetWindow.frameSamples, probability: step.probability))
                 (prediction, state) = try network.predict(step.token, from: state)
                 emittedHere += 1
                 if advance == 0, emittedHere == ParakeetWindow.maxSymbolsPerFrame {
@@ -70,7 +71,8 @@ struct TDTDecoding {
             frame += advance
             if advance > 0 { emittedHere = 0 }
         }
-        covered = frame - frames.count
+        facts.tokens += tokens.count
+        return (tokens, Frontier(frame: frame, prediction: prediction, state: state))
     }
 }
 

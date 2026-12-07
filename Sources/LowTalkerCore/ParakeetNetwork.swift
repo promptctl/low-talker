@@ -33,12 +33,63 @@ public enum ParakeetWindow {
     /// (`max_symbols_per_step`).
     public static let maxSymbolsPerFrame = 10
 
-    /// [LAW:one-source-of-truth] The frames of a window that `span` holds: the ones starting at
-    /// one of its samples. The encoders also return the frame starting at the span's end, which
-    /// the next window holds as its first. The TDT decoder and the spotter both read a window's
-    /// frames by this.
-    static func frames(startedBy span: Range<Int>) -> Int {
-        (span.count + frameSamples - 1) / frameSamples
+    /// [LAW:one-source-of-truth] The frames of an utterance that start before its sample
+    /// `sample`: none before its first. A window's frames, a decode's boundary and an
+    /// utterance's last frame are all counted by this.
+    static func frames(before sample: Int) -> Int {
+        max(0, sample + frameSamples - 1) / frameSamples
+    }
+}
+
+/// One encoder pass over an utterance: the samples the encoder is handed, and the frames of
+/// its output that are read, both on the utterance's frame grid.
+///
+/// The encoder attends across all it is handed, so `input` runs back as far as the encoder
+/// takes from the end of the frames read: audio before them is context that sharpens them,
+/// and costs nothing, since the encoder pads any input out to `ParakeetWindow.samples`.
+struct EncoderWindow: Equatable, Sendable {
+    let input: Range<Int>
+    let frames: Range<Int>
+
+    /// The rows of `output`, the encoder's for `input`, one per frame, that `frames` names.
+    ///
+    /// [LAW:no-silent-failure] An encoder that returned too few rows is refused by name rather
+    /// than read short: a frame no row stands for would be a stretch of speech no decode reads.
+    func kept<Row>(_ output: [Row], by model: String) throws(ParakeetLoadError) -> ArraySlice<Row> {
+        let first = frames.lowerBound - input.lowerBound / ParakeetWindow.frameSamples
+        guard output.count >= first + frames.count else {
+            throw .interface(model: model, "it returned \(output.count) frames for \(input.count) samples, where \(first + frames.count) start in them")
+        }
+        return output[first..<first + frames.count]
+    }
+
+    /// What `encode` makes of each of `windows`, kept where the window reads it: one row per
+    /// frame, from the first window's first frame on. A hold that wants the engine cancels the
+    /// encoding between windows.
+    static func rows<Row>(of windows: [EncoderWindow], by model: String, _ encode: (EncoderWindow) throws -> [Row]) throws -> [Row] {
+        var rows: [Row] = []
+        for window in windows {
+            if Task.isCancelled { throw TranscriptionFailure.cancelled }
+            rows += try window.kept(encode(window), by: model)
+        }
+        return rows
+    }
+}
+
+/// An utterance's encoder frames from frame `first` on, read by the frame's place on the
+/// utterance's grid.
+struct EncodedFrames {
+    let first: Int
+    let frames: [EncodedFrame]
+
+    /// The frame after the last.
+    var end: Int { first + frames.count }
+
+    subscript(frame: Int) -> EncodedFrame { frames[frame - first] }
+
+    /// These frames up to `boundary`, none from it on.
+    func before(_ boundary: Int) -> EncodedFrames {
+        EncodedFrames(first: first, frames: Array(frames.prefix(max(0, boundary - first))))
     }
 }
 

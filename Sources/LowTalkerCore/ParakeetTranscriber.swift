@@ -25,13 +25,13 @@ public struct ParakeetTranscriber: Transcriber {
         let vocabulary = try ParakeetVocabulary(json: Data(contentsOf: installed.folder.appending(path: ParakeetModel.vocabulary)))
         let spotter = try await CoreMLSpotter(encoder: installed.folder(of: .spotterEncoder), head: installed.folder(of: .spotterHead))
         let tokenizer = try SpotterTokenizer(json: Data(contentsOf: installed.folder(of: .spotterHead).appending(path: ParakeetModel.spotterTokenizer)))
-        self.init(model: installed.model, network: network, vocabulary: vocabulary, spotter: spotter, tokenizer: tokenizer, turns: turns)
+        try self.init(model: installed.model, network: network, vocabulary: vocabulary, spotter: spotter, tokenizer: tokenizer, turns: turns)
     }
 
     /// The engine over any networks: a test hands it scripted ones.
-    init(model: Model, network: any ParakeetNetwork, vocabulary: ParakeetVocabulary, spotter: any SpotterNetwork, tokenizer: SpotterTokenizer, turns: EngineTurns) {
+    init(model: Model, network: any ParakeetNetwork, vocabulary: ParakeetVocabulary, spotter: any SpotterNetwork, tokenizer: SpotterTokenizer, turns: EngineTurns) throws {
         self.model = model
-        reader = ParakeetReader(network: network, vocabulary: vocabulary, spotter: spotter, tokenizer: tokenizer)
+        reader = try ParakeetReader(network: network, vocabulary: vocabulary, spotter: spotter, tokenizer: tokenizer)
         self.turns = turns
         caller = .dictation
     }
@@ -66,6 +66,16 @@ struct ParakeetReader: Sendable {
     let vocabulary: ParakeetVocabulary
     let spotter: any SpotterNetwork
     let tokenizer: SpotterTokenizer
+    /// Where every utterance's decode starts, read from the predictor once, at load.
+    let start: TDTDecoding.Frontier
+
+    init(network: any ParakeetNetwork, vocabulary: ParakeetVocabulary, spotter: any SpotterNetwork, tokenizer: SpotterTokenizer) throws {
+        self.network = network
+        self.vocabulary = vocabulary
+        self.spotter = spotter
+        self.tokenizer = tokenizer
+        start = try .start(network)
+    }
 
     /// A settled word ends a second before the pass's end, and a first pass waits for a second
     /// of speech: the encoder attends across its whole window, so the last words it reads are
@@ -123,12 +133,10 @@ struct ParakeetReader: Sendable {
     /// the pass's first sample. No term is nothing to find, so its pass reads no audio for it.
     func spot(_ samples: [Float], from start: Int, hearing terms: [SpelledTerm], facts: inout ParakeetPassFacts) throws(TranscriptionFailure) -> [SpottedTerm] {
         guard !terms.isEmpty else { return [] }
-        var frames: [[Float]] = []
+        let windows = ParakeetWindow.windows(of: samples, from: start / ParakeetWindow.frameSamples)
+        let frames: [[Float]]
         do {
-            for span in ParakeetWindow.spans(of: samples, from: start) {
-                if Task.isCancelled { throw TranscriptionFailure.cancelled }
-                frames += try spotter.logProbabilities(samples[span]).prefix(ParakeetWindow.frames(startedBy: span))
-            }
+            frames = try EncoderWindow.rows(of: windows, by: ParakeetModel.spotterEncoder) { try spotter.logProbabilities(samples[$0.input]) }
         } catch let failure as TranscriptionFailure {
             throw failure
         } catch {
@@ -139,19 +147,19 @@ struct ParakeetReader: Sendable {
         facts.candidates = spotting.candidates
         facts.outscored = spotting.outscored
         do throws(ParakeetReadingError) {
-            return try spotting.hits.map { hit throws(ParakeetReadingError) in try hit.spotted(from: start) }
+            return try spotting.hits.map { hit throws(ParakeetReadingError) in try hit.spotted(from: windows[0].frames.lowerBound * ParakeetWindow.frameSamples) }
         } catch { throw .unreadable(.parakeet(error)) }
     }
 
     /// The tokens of `samples` from `start` on, and what the decode did.
     func decode(_ samples: [Float], from start: Int) throws(TranscriptionFailure) -> ([TDTDecoding.EmittedToken], ParakeetPassFacts) {
-        let spans = ParakeetWindow.spans(of: samples, from: start)
-        var decoding: TDTDecoding
+        let windows = ParakeetWindow.windows(of: samples, from: start / ParakeetWindow.frameSamples)
+        var facts = ParakeetPassFacts(samples: samples.count - start, windows: windows.count)
         do {
-            decoding = try TDTDecoding(network: network)
-            for span in spans {
-                try decoding.decode(network.encode(samples[span]), over: span)
-            }
+            let frames = EncodedFrames(first: windows[0].frames.lowerBound, frames: try EncoderWindow.rows(of: windows, by: ParakeetModel.encoder) { try network.encode(samples[$0.input]).frames })
+            facts.frames = frames.frames.count
+            let cold = TDTDecoding.Frontier(frame: frames.first, prediction: self.start.prediction, state: self.start.state)
+            return (try TDTDecoding(network: network).decode(frames, from: cold, facts: &facts).tokens, facts)
         } catch let failure as TranscriptionFailure {
             throw failure
         } catch let reading as ParakeetReadingError {
@@ -159,9 +167,6 @@ struct ParakeetReader: Sendable {
         } catch {
             throw .engine(error)
         }
-        var facts = decoding.facts
-        facts.samples = samples.count - start
-        return (decoding.tokens, facts)
     }
 }
 
@@ -189,6 +194,16 @@ extension ParakeetWindow {
         }
         spans.append(lower..<samples.count)
         return spans
+    }
+
+    /// The encoder windows that read `samples` from frame `frame` on: one per span, each handed
+    /// the most audio the encoder takes that ends where its span does, starting on the frame grid
+    /// so its frames are the utterance's.
+    static func windows(of samples: [Float], from frame: Int) -> [EncoderWindow] {
+        spans(of: samples, from: frame * frameSamples).map { span in
+            let start = frames(before: max(0, span.upperBound - Self.samples)) * frameSamples
+            return EncoderWindow(input: start..<span.upperBound, frames: span.lowerBound / frameSamples..<frames(before: span.upperBound))
+        }
     }
 
     private static func energy(_ samples: [Float], frame: Int, from lower: Int) -> Float {
