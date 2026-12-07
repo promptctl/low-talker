@@ -147,7 +147,7 @@ test: signing-identity
 
 .PHONY: ios-libraries
 ios-libraries:
-	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target ModelStorage
+	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketVoice
 
 # `test`, sampled and killed if its test process hangs: what CI runs.
 test-watchdog:
@@ -199,7 +199,7 @@ sbom: model-tool
 check-sbom: sbom
 	@git cat-file -e HEAD:sbom/lowtalker.cdx.json \
 		|| { echo "check-sbom: sbom/lowtalker.cdx.json is not committed" >&2; exit 1; }
-	@git diff HEAD --exit-code --stat -- sbom/lowtalker.cdx.json \
+	@git diff HEAD --exit-code --stat -- sbom/lowtalker.cdx.json sbom/licenses/pocket-recordings.txt \
 		|| { echo "check-sbom: the committed sbom/lowtalker.cdx.json is not what the build writes; commit the regenerated file" >&2; exit 1; }
 
 # Refuses a pull request that ships a component under a license we have not accepted, or

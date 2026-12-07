@@ -10,10 +10,10 @@ import Synchronization
 /// models out of, and the default models are the ones a bundle carries, so a download here is
 /// what the next build carries.
 struct ModelOptions: ParsableArguments {
-    @Option(help: "One model: a folder name in the whisperkit-coreml repo, or a Parakeet model. Defaults to every model a bundle carries.")
-    var model: Model?
+    @Option(help: "One model: a folder name in the whisperkit-coreml repo, a Parakeet model, or the Pocket TTS pack. Defaults to every model a bundle carries.")
+    var model: BuildModel?
 
-    var models: [Model] { model.map { [$0] } ?? Model.carried }
+    var models: [BuildModel] { model.map { [$0] } ?? BuildModel.carried }
 
     @Option(name: .customLong("models-dir"), help: "Where models are stored. Defaults to low-talker's store under Application Support, which `make app` copies a bundle's model out of.", transform: URL.init(fileURLWithPath:))
     var modelsDirectory: URL?
@@ -23,7 +23,7 @@ struct ModelOptions: ParsableArguments {
     }
 }
 
-extension Model: ExpressibleByArgument {}
+extension BuildModel: ExpressibleByArgument {}
 
 /// [LAW:parse-dont-validate] Models at commits are revisions on huggingface.co, a URL with an
 /// http or https scheme is a published base, and anything else is a path to a store, so

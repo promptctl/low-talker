@@ -1,0 +1,65 @@
+alba — Alba MacKenna (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/alba-mackenna/casual.wav
+
+anna — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p228_023_enhanced.wav
+
+azelma — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p303_023_enhanced.wav
+
+bill_boerst — Voice-Zero, LibriVox (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/voice-zero/bill_boerst.wav
+
+caro_davy — Voice-Zero, LibriVox (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/voice-zero/caro_davy.wav
+
+charles — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p254_023_enhanced.wav
+
+eponine — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p262_023_enhanced.wav
+
+estelle — Kyutai (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/unmute-prod-website/developpeuse-3.wav
+
+eve — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p361_023_enhanced.wav
+
+fantine — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p244_023_enhanced.wav
+
+george — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p315_023_enhanced.wav
+
+giovanni — Mozilla Common Voice (CC0-1.0)
+https://huggingface.co/kyutai/pocket-tts/blob/add_lang_not_documented/common_voice_it_36520747-enhanced-v2.mp3
+
+jane — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p339_023_enhanced.wav
+
+javert — Unmute Voice Donation Project (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/voice-donations/Butter.wav
+
+lola — Mozilla Common Voice (CC0-1.0)
+https://huggingface.co/kyutai/pocket-tts/blob/add_lang_not_documented/common_voice_es_19762977-enhanced-v2.mp3
+
+marius — Unmute Voice Donation Project (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/voice-donations/Selfie.wav
+
+mary — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p333_023_enhanced.wav
+
+michael — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p360_023_enhanced.wav
+
+paul — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p259_023_enhanced.wav
+
+peter_yearsley — Voice-Zero, LibriVox (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/voice-zero/peter_yearsley.wav
+
+stuart_bell — Voice-Zero, LibriVox (CC0-1.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/voice-zero/stuart_bell.wav
+
+vera — CSTR VCTK Corpus, University of Edinburgh (CC-BY-4.0)
+https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p229_023_enhanced.wav

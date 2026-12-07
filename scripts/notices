@@ -39,6 +39,8 @@ def sections(components, within=""):
         texts = [license["text"]["content"] for license in licenses if license.get("text", {}).get("content")]
         if not licenses or len(texts) != len(licenses):
             missing.append(within + who)
+        if credit := component.get("copyright"):
+            texts.insert(0, credit)
         heading = [within + who] + ([where] if where else []) + [" AND ".join(license.get("id", "?") for license in licenses)]
         written.append("\n".join([RULE, *heading, RULE, "", *texts]))
         nested, absent = sections(component.get("components", []), f"{within}{who}, vendoring ")

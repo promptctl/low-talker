@@ -347,3 +347,7 @@ Moving from a build before the package, which kept its input method in `~/Librar
 To recreate the certificate, run `security delete-keychain lowtalker-dev.keychain`, which also takes it off the search list; the next build makes a new one. An identity in the login keychain is deleted in Keychain Access instead (My Certificates, with its private key). The new certificate is a new signature, so re-grant the app's permissions in System Settings.
 
 This certificate is for local development only. Nobody trusts it and it cannot distribute the app; release builds sign with Developer ID instead, as "Signing for release" above describes.
+
+## Building the Pocket TTS pack
+
+`make model-tool` builds the only client that fetches models. Its `carried` command lists the two dictation models and the English 100M Pocket TTS pack. To install the speech pack alone, run `.build/debug/model-tool download --model pocket-tts-english-2026-10`. The same selector works with `status`, `revision` and `pack`. The model store keeps speech assets under `voice-store/` so a dictation benchmark lists only transcription engines. The build pins the speech pack's conversion commit and includes the recording selection in its CI cache key. `model-tool voice-pack` prints the recording credits used to generate the bundle notices.

@@ -91,6 +91,19 @@
         "license": "CC-BY-4.0",
         "licenseFile": "sbom/licenses/parakeet-ctc-110m-coreml.txt"
       }
+    },
+    "pocket-tts-english-2026-10": {
+      "weights": {
+        "repo": "FluidInference/pocket-tts-coreml",
+        "license": "CC-BY-4.0",
+        "licenseFile": "sbom/licenses/pocket-tts.txt",
+        "layout": "voice-pack"
+      },
+      "encoder": {
+        "repo": "FluidInference/pocket-tts-coreml",
+        "license": "CC-BY-4.0",
+        "licenseFile": "sbom/licenses/pocket-tts.txt"
+      }
     }
   }
 }
