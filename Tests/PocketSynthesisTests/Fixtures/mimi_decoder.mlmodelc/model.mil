@@ -1,0 +1,36 @@
+program(1.0)
+[buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3510.2.1"}, {"coremlc-version", "3505.4.1"}})]
+{
+    func main<ios17>(tensor<fp32, [2, 1, 256, 8, 64]> attn0_cache, tensor<fp32, [1]> attn0_offset, tensor<fp32, [2, 1, 256, 8, 64]> attn1_cache, tensor<fp32, [1]> attn1_offset, tensor<fp32, [1]> conv0_first, tensor<fp32, [1, 512, 6]> conv0_prev, tensor<fp32, [1]> conv_final_first, tensor<fp32, [1, 64, 2]> conv_final_prev, tensor<fp32, [1, 256, 6]> convtr0_partial, tensor<fp32, [1, 128, 5]> convtr1_partial, tensor<fp32, [1, 64, 4]> convtr2_partial, tensor<fp32, [1, 32]> latent, tensor<fp32, [1]> res0_conv0_first, tensor<fp32, [1, 256, 2]> res0_conv0_prev, tensor<fp32, [1]> res0_conv1_first, tensor<fp32, [1, 128, 0]> res0_conv1_prev, tensor<fp32, [1]> res1_conv0_first, tensor<fp32, [1, 128, 2]> res1_conv0_prev, tensor<fp32, [1]> res1_conv1_first, tensor<fp32, [1, 64, 0]> res1_conv1_prev, tensor<fp32, [1]> res2_conv0_first, tensor<fp32, [1, 64, 2]> res2_conv0_prev, tensor<fp32, [1]> res2_conv1_first, tensor<fp32, [1, 32, 0]> res2_conv1_prev, tensor<fp32, [1, 512, 16]> upsample_partial) {
+            tensor<fp32, []> var_741_y_0 = const()[name = tensor<string, []>("var_741_y_0"), val = tensor<fp32, []>(0x1p+0)];
+            tensor<fp32, [1]> var_741 = add(x = attn0_offset, y = var_741_y_0)[name = tensor<string, []>("var_741")];
+            tensor<int32, [3]> reshape_0_shape_0 = const()[name = tensor<string, []>("reshape_0_shape_0"), val = tensor<int32, [3]>([1, 1, 1])];
+            tensor<fp32, [1, 1, 1]> reshape_0 = reshape(shape = reshape_0_shape_0, x = var_741)[name = tensor<string, []>("reshape_0")];
+            tensor<int32, [3]> var_724_reps_0 = const()[name = tensor<string, []>("var_724_reps_0"), val = tensor<int32, [3]>([1, 1, 1920])];
+            tensor<fp32, [1, 1, 1920]> var_724 = tile(reps = var_724_reps_0, x = reshape_0)[name = tensor<string, []>("var_724")];
+            tensor<fp32, [1, 512, 16]> var_77 = identity(x = upsample_partial)[name = tensor<string, []>("var_77")];
+            tensor<fp32, [2, 1, 256, 8, 64]> var_210 = identity(x = attn0_cache)[name = tensor<string, []>("var_210")];
+            tensor<fp32, [2, 1, 256, 8, 64]> var_400 = identity(x = attn1_cache)[name = tensor<string, []>("var_400")];
+            tensor<fp32, [1]> var_744 = identity(x = attn1_offset)[name = tensor<string, []>("var_744")];
+            tensor<fp32, [1, 512, 6]> var_542 = identity(x = conv0_prev)[name = tensor<string, []>("var_542")];
+            tensor<fp32, [1, 256, 6]> var_565 = identity(x = convtr0_partial)[name = tensor<string, []>("var_565")];
+            tensor<fp32, [1, 256, 2]> var_585 = identity(x = res0_conv0_prev)[name = tensor<string, []>("var_585")];
+            tensor<fp32, [1, 128, 5]> var_621 = identity(x = convtr1_partial)[name = tensor<string, []>("var_621")];
+            tensor<fp32, [1, 128, 2]> var_641 = identity(x = res1_conv0_prev)[name = tensor<string, []>("var_641")];
+            tensor<fp32, [1, 64, 4]> var_677 = identity(x = convtr2_partial)[name = tensor<string, []>("var_677")];
+            tensor<fp32, [1, 64, 2]> var_697 = identity(x = res2_conv0_prev)[name = tensor<string, []>("var_697")];
+            tensor<fp32, [1, 64, 2]> var_725 = identity(x = conv_final_prev)[name = tensor<string, []>("var_725")];
+            tensor<fp32, [1, 32]> latent_tmp = identity(x = latent)[name = tensor<string, []>("latent_tmp")];
+            tensor<fp32, [1]> conv0_first_tmp = identity(x = conv0_first)[name = tensor<string, []>("conv0_first_tmp")];
+            tensor<fp32, [1]> res0_conv0_first_tmp = identity(x = res0_conv0_first)[name = tensor<string, []>("res0_conv0_first_tmp")];
+            tensor<fp32, [1, 128, 0]> res0_conv1_prev_tmp = identity(x = res0_conv1_prev)[name = tensor<string, []>("res0_conv1_prev_tmp")];
+            tensor<fp32, [1]> res0_conv1_first_tmp = identity(x = res0_conv1_first)[name = tensor<string, []>("res0_conv1_first_tmp")];
+            tensor<fp32, [1]> res1_conv0_first_tmp = identity(x = res1_conv0_first)[name = tensor<string, []>("res1_conv0_first_tmp")];
+            tensor<fp32, [1, 64, 0]> res1_conv1_prev_tmp = identity(x = res1_conv1_prev)[name = tensor<string, []>("res1_conv1_prev_tmp")];
+            tensor<fp32, [1]> res1_conv1_first_tmp = identity(x = res1_conv1_first)[name = tensor<string, []>("res1_conv1_first_tmp")];
+            tensor<fp32, [1]> res2_conv0_first_tmp = identity(x = res2_conv0_first)[name = tensor<string, []>("res2_conv0_first_tmp")];
+            tensor<fp32, [1, 32, 0]> res2_conv1_prev_tmp = identity(x = res2_conv1_prev)[name = tensor<string, []>("res2_conv1_prev_tmp")];
+            tensor<fp32, [1]> res2_conv1_first_tmp = identity(x = res2_conv1_first)[name = tensor<string, []>("res2_conv1_first_tmp")];
+            tensor<fp32, [1]> conv_final_first_tmp = identity(x = conv_final_first)[name = tensor<string, []>("conv_final_first_tmp")];
+        } -> (var_724, var_77, var_210, var_741, var_400, var_744, var_542, conv0_first, var_565, var_585, res0_conv0_first, res0_conv1_prev, res0_conv1_first, var_621, var_641, res1_conv0_first, res1_conv1_prev, res1_conv1_first, var_677, var_697, res2_conv0_first, res2_conv1_prev, res2_conv1_first, var_725, conv_final_first);
+}

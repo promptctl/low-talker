@@ -41,6 +41,7 @@ let package = Package(
         .target(name: "SpeechSynthesis"),
         .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
         .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),
+        .testTarget(name: "PocketSynthesisTests", dependencies: ["PocketSynthesis", "SpeechSynthesis", "SpeechSynthesisFakes"], resources: [.copy("Fixtures")]),
         .target(name: "PocketVoice", dependencies: ["ModelStorage"]),
         .testTarget(name: "ModelStorageTests", dependencies: ["ModelStorage"]),
         // [LAW:one-way-deps] Core knows nothing of the app; the app links it.
@@ -241,6 +242,7 @@ let package = Package(
         ),
         // The speech gate replayed over the bench, for `make gate-replay`; `make test` builds it
         // and skips it. Its own target so nothing in the core's suite or Sources knows of it.
+        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
         .testTarget(name: "GateReplayTests", dependencies: ["LowTalkerCore"]),
     ]
 )

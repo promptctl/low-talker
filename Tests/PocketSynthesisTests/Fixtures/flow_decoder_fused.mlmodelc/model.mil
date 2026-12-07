@@ -1,0 +1,8 @@
+program(1.0)
+[buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3510.2.1"}, {"coremlc-version", "3505.4.1"}})]
+{
+    func main<ios17>(tensor<fp32, [1, 32]> latent_init, tensor<fp32, [1, 1024]> transformer_out) {
+            tensor<fp32, [1, 32]> latent_final = identity(x = latent_init)[name = tensor<string, []>("latent_final")];
+            tensor<fp32, [1, 1024]> transformer_out_tmp = identity(x = transformer_out)[name = tensor<string, []>("transformer_out_tmp")];
+        } -> (latent_final);
+}

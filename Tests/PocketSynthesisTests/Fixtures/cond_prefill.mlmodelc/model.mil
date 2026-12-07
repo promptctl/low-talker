@@ -1,0 +1,19 @@
+program(1.0)
+[buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3510.2.1"}, {"coremlc-version", "3505.4.1"}})]
+{
+    func main<ios17>(tensor<fp32, [2, 1, 512, 16, 64]> cache0, tensor<fp32, [2, 1, 512, 16, 64]> cache1, tensor<fp32, [2, 1, 512, 16, 64]> cache2, tensor<fp32, [2, 1, 512, 16, 64]> cache3, tensor<fp32, [2, 1, 512, 16, 64]> cache4, tensor<fp32, [2, 1, 512, 16, 64]> cache5, tensor<fp32, [1, 256, 1024]> conditioning, tensor<fp32, [1]> position0, tensor<fp32, [1]> position1, tensor<fp32, [1]> position2, tensor<fp32, [1]> position3, tensor<fp32, [1]> position4, tensor<fp32, [1]> position5, tensor<fp32, [1]> valid_len) {
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_1_internal_tensor_assign_2 = identity(x = cache0)[name = tensor<string, []>("new_cache_1_internal_tensor_assign_2")];
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_3_internal_tensor_assign_2 = identity(x = cache1)[name = tensor<string, []>("new_cache_3_internal_tensor_assign_2")];
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_5_internal_tensor_assign_2 = identity(x = cache2)[name = tensor<string, []>("new_cache_5_internal_tensor_assign_2")];
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_7_internal_tensor_assign_2 = identity(x = cache3)[name = tensor<string, []>("new_cache_7_internal_tensor_assign_2")];
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_9_internal_tensor_assign_2 = identity(x = cache4)[name = tensor<string, []>("new_cache_9_internal_tensor_assign_2")];
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_internal_tensor_assign_2 = identity(x = cache5)[name = tensor<string, []>("new_cache_internal_tensor_assign_2")];
+            tensor<fp32, [1]> var_438 = add(x = position0, y = valid_len)[name = tensor<string, []>("var_438")];
+            tensor<fp32, [1]> var_849 = add(x = position1, y = valid_len)[name = tensor<string, []>("var_849")];
+            tensor<fp32, [1]> var_1260 = add(x = position2, y = valid_len)[name = tensor<string, []>("var_1260")];
+            tensor<fp32, [1]> var_1671 = add(x = position3, y = valid_len)[name = tensor<string, []>("var_1671")];
+            tensor<fp32, [1]> var_2082 = add(x = position4, y = valid_len)[name = tensor<string, []>("var_2082")];
+            tensor<fp32, [1]> var_2310 = add(x = position5, y = valid_len)[name = tensor<string, []>("var_2310")];
+            tensor<fp32, [1, 256, 1024]> conditioning_tmp = identity(x = conditioning)[name = tensor<string, []>("conditioning_tmp")];
+        } -> (new_cache_1_internal_tensor_assign_2, new_cache_3_internal_tensor_assign_2, new_cache_5_internal_tensor_assign_2, new_cache_7_internal_tensor_assign_2, new_cache_9_internal_tensor_assign_2, new_cache_internal_tensor_assign_2, var_438, var_849, var_1260, var_1671, var_2082, var_2310);
+}

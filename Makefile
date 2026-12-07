@@ -148,6 +148,10 @@ test: signing-identity
 	python3 -B -m unittest discover -s scripts/tests
 	$(MAKE) check-licenses
 
+.PHONY: pocket-replay
+pocket-replay:
+	POCKET_REPLAY_STORE="$(MODEL_SOURCE)" swift test --filter PocketReplayTests
+
 .PHONY: ios-libraries
 ios-libraries:
 	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketSynthesis
