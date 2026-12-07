@@ -46,7 +46,7 @@ import Testing
     #expect(SpeechRenderPull(ring, false, &flags, 5, &list) == kAudioUnitErr_TooManyFramesToProcess)
 }
 
-@Test func audioUnitListsOnlyEnabledVoicesAndDrainsARealSystemRequest() throws {
+@Test func audioUnitListsOnlyEnabledVoicesAndDrainsARealSystemRequest() async throws {
     let domain = "lowtalker-test-" + UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
     let selection = SystemVoiceSelection(domain: domain, changed: {})
@@ -65,19 +65,12 @@ import Testing
     #expect(unit.speechVoices.map(\.name) == ["one", "two"])
     let request = AVSpeechSynthesisProviderRequest(ssmlRepresentation: "<speak>Hello &amp; goodbye!</speak>", voice: unit.speechVoices[1])
     unit.synthesizeSpeechRequest(request)
-    let render = unit.renderBlock
-    var timestamp = AudioTimeStamp()
-    timestamp.mFlags = .sampleTimeValid
     var pcm = [Float]()
-    for _ in 0..<32 {
-        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
-        var flags: AudioUnitRenderActionFlags = []
-        let status = render(&flags, &timestamp, 173, 0, &list, nil)
-        try #require(status == noErr)
-        let count = Int(list.mBuffers.mDataByteSize) / MemoryLayout<Float>.size
-        pcm += UnsafeBufferPointer(start: list.mBuffers.mData?.assumingMemoryBound(to: Float.self), count: count)
-        timestamp.mSampleTime += 173
-        if flags.contains(.offlineUnitRenderAction_Complete) { break }
+    for index in 0..<32 {
+        let result = await OfflinePull.read(unit, count: 173, at: Double(index * 173))
+        try #require(result.status == noErr)
+        pcm += result.pcm
+        if result.complete { break }
     }
     #expect(pcm == VoiceLevel().apply(Array(repeating: Float(1), count: 1920) + Array(repeating: Float(2), count: 1920)))
     unit.cancelSpeechRequest()
@@ -107,7 +100,7 @@ import Testing
     #expect(flags.contains(.offlineUnitRenderAction_Complete))
 }
 
-@Test func interruptedOrFailedAURequestsEndAndAnotherRequestCanStartCleanly() throws {
+@Test func interruptedOrFailedAURequestsEndAndAnotherRequestCanStartCleanly() async throws {
     let voice = ProviderVoice(key: "normal", name: "Working") { .init(snapshot: Data()) }
     let badVoice = ProviderVoice(key: "missing-cache", name: "Missing cache") { throw CocoaError(.fileReadNoSuchFile) }
     let desc = AudioComponentDescription(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
@@ -115,27 +108,19 @@ import Testing
     let unit = try SpeechUnit(componentDescription: desc, voices: { [voice, badVoice] }, load: { FakeSynthesizer(frames: 64) })
     try unit.allocateRenderResources()
     defer { unit.cancelSpeechRequest(); unit.deallocateRenderResources() }
-    let render = unit.renderBlock
     func request(_ id: String) -> AVSpeechSynthesisProviderRequest {
         .init(ssmlRepresentation: "<speak>Hello.</speak>", voice: .init(name: "Test", identifier: id, primaryLanguages: ["en-US"], supportedLanguages: ["en-US"]))
     }
-    func pull() throws -> (Int, Bool) {
-        var flags: AudioUnitRenderActionFlags = [], time = AudioTimeStamp()
-        time.mFlags = .sampleTimeValid
-        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: .init(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
-        try #require(render(&flags, &time, 127, 0, &list, nil) == noErr)
-        return (Int(list.mBuffers.mDataByteSize), flags.contains(.offlineUnitRenderAction_Complete))
-    }
     unit.synthesizeSpeechRequest(request(voice.identifier))
-    #expect(try pull().0 == 508)
+    #expect(await OfflinePull.read(unit, count: 127).pcm.count == 127)
     unit.cancelSpeechRequest()
-    let stopped = try pull()
-    #expect(stopped.0 == 0 && stopped.1)
+    let stopped = await OfflinePull.read(unit, count: 127)
+    #expect(stopped.status == noErr && stopped.pcm.isEmpty && stopped.complete)
     for id in ["unknown", badVoice.identifier] {
         unit.synthesizeSpeechRequest(request(id))
-        let failed = try pull()
-        #expect(failed.0 == 0 && failed.1)
+        let failed = await OfflinePull.read(unit, count: 127)
+        #expect(failed.status == noErr && failed.pcm.isEmpty && failed.complete)
     }
     unit.synthesizeSpeechRequest(request(voice.identifier))
-    #expect(try pull().0 == 508)
+    #expect(await OfflinePull.read(unit, count: 127).pcm.count == 127)
 }

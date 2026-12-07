@@ -45,7 +45,7 @@ let package = Package(
         .target(name: "SpeechRender"),
         .systemLibrary(name: "CExpat"),
         .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),
-        .testTarget(name: "SpeechProviderTests", dependencies: ["SpeechProvider", "SpeechSynthesisFakes", "SpeechRender"]),
+        .testTarget(name: "SpeechProviderTests", dependencies: ["SpeechProvider", "SpeechSynthesisFakes", "SpeechRender", "TestProbes"]),
         .target(name: "SpeechSynthesis"),
         .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
         .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),

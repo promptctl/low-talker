@@ -21,7 +21,7 @@ import Testing
 }
 
 @Test(arguments: [50, 100, 200])
-func providerMarksFirstOutputByteOfEverySentence(_ percentage: Int) throws {
+func providerMarksFirstOutputByteOfEverySentence(_ percentage: Int) async throws {
     let voice = ProviderVoice(key: "marker", name: "Marker", initiallyVisible: true) { .init(snapshot: Data()) }
     let description = AudioComponentDescription(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
                                                  componentManufacturer: 0x50724374, componentFlags: 0, componentFlagsMask: 0)
@@ -39,14 +39,10 @@ func providerMarksFirstOutputByteOfEverySentence(_ percentage: Int) throws {
     try unit.allocateRenderResources()
     defer { unit.deallocateRenderResources() }
     unit.synthesizeSpeechRequest(request)
-    var time = AudioTimeStamp()
-    time.mFlags = .sampleTimeValid
-    for _ in 0..<64 {
-        var flags: AudioUnitRenderActionFlags = []
-        var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: .init(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
-        try #require(unit.renderBlock(&flags, &time, 257, 0, &buffers, nil) == noErr)
-        time.mSampleTime += 257
-        if flags.contains(.offlineUnitRenderAction_Complete) { break }
+    for index in 0..<64 {
+        let result = await OfflinePull.read(unit, count: 257, at: Double(index * 257))
+        try #require(result.status == noErr)
+        if result.complete { break }
     }
     let received = events.withLock { $0 }
     #expect(received.map(\.0) == ["First.", "Second!"])
