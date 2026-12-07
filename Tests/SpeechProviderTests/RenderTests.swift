@@ -81,3 +81,24 @@ import Testing
     try selection.set(voices[1].identifier, visible: false, default: voices[0].identifier)
     #expect(unit.speechVoices.isEmpty)
 }
+
+@Test func realtimePullCanExceedTheWholeRingAndRetryWithADifferentSize() throws {
+    let ring = try #require(SpeechRenderCreate(8, 2, 2))
+    defer { SpeechRenderDestroy(ring) }
+    let gen = SpeechRenderBegin(ring)
+    var flags: AudioUnitRenderActionFlags = []
+    func pull(_ count: UInt32) -> (OSStatus, [Float]) {
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: .init(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
+        let status = SpeechRenderPull(ring, false, &flags, count, &list)
+        return (status, Array(UnsafeBufferPointer(start: list.mBuffers.mData?.assumingMemoryBound(to: Float.self), count: Int(list.mBuffers.mDataByteSize) / 4)))
+    }
+    #expect(SpeechRenderWrite(ring, gen, [1, 2], 2))
+    #expect(SpeechRenderWrite(ring, gen, [3, 4], 2))
+    #expect(pull(8).0 == kAudioUnitErr_CannotDoInCurrentContext)
+    #expect(pull(2).1 == [1, 2])
+    #expect(SpeechRenderWrite(ring, gen, [5, 6], 2))
+    #expect(SpeechRenderWrite(ring, gen, [7, 8], 2))
+    SpeechRenderFinish(ring, gen)
+    #expect(pull(8).1 == [3, 4, 5, 6, 7, 8])
+    #expect(flags.contains(.offlineUnitRenderAction_Complete))
+}

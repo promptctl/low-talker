@@ -35,6 +35,18 @@ private final class RenderBuffer: @unchecked Sendable {
     }
 }
 
+/// AVFAudio associates metadata with this exact request object. Only the
+/// request's producer invokes the block; rendering never constructs markers.
+private struct RequestMarkers: @unchecked Sendable {
+    let request: AVSpeechSynthesisProviderRequest
+    let send: AVSpeechSynthesisProviderOutputBlock?
+    func announce(_ range: NSRange, at sample: Int) {
+        guard let send else { return }
+        let marker = AVSpeechSynthesisMarker(sentenceRange: range, atByteSampleOffset: sample * MemoryLayout<Float>.size)
+        send([marker], request)
+    }
+}
+
 public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Sendable {
     private let output: AUAudioUnitBus
     private var buses: AUAudioUnitBusArray!
@@ -89,6 +101,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
     }
 
     public override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
+        let markers = RequestMarkers(request: request, send: speechSynthesisOutputMetadataBlock)
         let source = request.ssmlRepresentation
         let identifier = request.voice.identifier
         active.withLock { previous in
@@ -96,7 +109,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
             let generation = SpeechRenderBegin(audio.pointer)
             previous = Task.detached { [synthesizer, installed, audio, log] in
                 let clock = ContinuousClock(), start = clock.now
-                let metrics = OSAllocatedUnfairLock(initialState: (first: Duration?.none, count: 0))
+                let metrics = OSAllocatedUnfairLock(initialState: (first: Duration?.none, count: 0, pending: NSRange?.none))
                 var outcome = "finished", length = 0, rate = 1.0
                 defer {
                     let result = metrics.withLock { $0 }
@@ -112,15 +125,30 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                     try Task.checkCancellation()
                     let conditioning = try await voice.load()
                     try Task.checkCancellation()
-                    for part in utterance.parts {
-                        try await model.synthesize(part.text, voice: conditioning, seed: UInt64.random(in: .min ... .max)) { frame in
+                    let emit: @Sendable ([Float]) async throws -> Void = { samples in
+                        for startIndex in stride(from: 0, to: samples.count, by: SpeechFrame.sampleCount) {
                             try Task.checkCancellation()
-                            try await audio.append(conditioning.level.apply(frame.samples), generation: generation)
+                            if let (range, index) = metrics.withLock({ state -> (NSRange, Int)? in
+                                guard let pending = state.pending else { return nil }
+                                state.pending = nil
+                                return (pending, state.count)
+                            }) { markers.announce(range, at: index) }
+                            let end = min(startIndex + SpeechFrame.sampleCount, samples.count)
+                            try await audio.append(conditioning.level.apply(Array(samples[startIndex..<end])), generation: generation)
                             metrics.withLock { value in
                                 if value.first == nil { value.first = start.duration(to: clock.now) }
-                                value.count += frame.samples.count
+                                value.count += end - startIndex
                             }
                         }
+                    }
+                    for part in utterance.parts {
+                        if let range = part.sentence { metrics.withLock { $0.pending = range } }
+                        let stretch = OSAllocatedUnfairLock(initialState: SpeechRate(part.prosody.rate))
+                        try await model.synthesize(part.text, voice: conditioning, seed: UInt64.random(in: .min ... .max)) { frame in
+                            try Task.checkCancellation()
+                            try await emit(stretch.withLock { $0.append(frame.samples) })
+                        }
+                        try await emit(stretch.withLock { $0.finish() })
                     }
                     try await audio.finish(generation)
                 } catch {
