@@ -201,7 +201,7 @@ targets:
           # An empty setting reaches the script unset, not empty.
           if [ -n "${BUNDLED_MODEL_STORE:-}" ]; then
             mkdir -p "${resources}/${MODEL_STORE_RESOURCE}"
-            rsync -a --delete --delete-excluded --exclude=/voice-store/ "${BUNDLED_MODEL_STORE}/" "${resources}/${MODEL_STORE_RESOURCE}/"
+            rsync -a --delete --delete-excluded --exclude=/voice-store/ "$BUNDLED_MODEL_STORE/" "${resources}/${MODEL_STORE_RESOURCE}/"
           else
             rm -rf "${resources}/${MODEL_STORE_RESOURCE}"
           fi
@@ -356,7 +356,7 @@ targets:
           resources="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
           if [ -n "${BUNDLED_MODEL_STORE:-}" ]; then
             mkdir -p "${resources}/model-store/voice-store"
-            rsync -a --delete "${BUNDLED_MODEL_STORE}/voice-store/" "${resources}/model-store/voice-store/"
+            rsync -a --delete "$BUNDLED_MODEL_STORE/voice-store/" "${resources}/model-store/voice-store/"
           else
             rm -rf "${resources}/model-store"
           fi
