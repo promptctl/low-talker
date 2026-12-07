@@ -2,7 +2,10 @@ program(1.0)
 [buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3510.2.1"}, {"coremlc-version", "3505.4.1"}})]
 {
     func main<ios17>(tensor<fp32, [2, 1, 512, 16, 64]> cache0, tensor<fp32, [2, 1, 512, 16, 64]> cache1, tensor<fp32, [2, 1, 512, 16, 64]> cache2, tensor<fp32, [2, 1, 512, 16, 64]> cache3, tensor<fp32, [2, 1, 512, 16, 64]> cache4, tensor<fp32, [2, 1, 512, 16, 64]> cache5, tensor<fp32, [1, 256, 1024]> conditioning, tensor<fp32, [1]> position0, tensor<fp32, [1]> position1, tensor<fp32, [1]> position2, tensor<fp32, [1]> position3, tensor<fp32, [1]> position4, tensor<fp32, [1]> position5, tensor<fp32, [1]> valid_len) {
-            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_1_internal_tensor_assign_2 = identity(x = cache0)[name = tensor<string, []>("new_cache_1_internal_tensor_assign_2")];
+            tensor<int32, [3]> slice_by_index_0_begin_0 = const()[name = tensor<string, []>("slice_by_index_0_begin_0"), val = tensor<int32, [3]>([0, 1, 0])];
+            tensor<int32, [3]> slice_by_index_0_end_0 = const()[name = tensor<string, []>("slice_by_index_0_end_0"), val = tensor<int32, [3]>([1, 2, 1])];
+            tensor<fp32, [1, 1, 1]> slice_by_index_0 = slice_by_index(begin = slice_by_index_0_begin_0, end = slice_by_index_0_end_0, x = conditioning)[name = tensor<string, []>("slice_by_index_0")];
+            tensor<fp32, [2, 1, 512, 16, 64]> new_cache_1_internal_tensor_assign_2 = add(x = cache0, y = slice_by_index_0)[name = tensor<string, []>("new_cache_1_internal_tensor_assign_2")];
             tensor<fp32, [2, 1, 512, 16, 64]> new_cache_3_internal_tensor_assign_2 = identity(x = cache1)[name = tensor<string, []>("new_cache_3_internal_tensor_assign_2")];
             tensor<fp32, [2, 1, 512, 16, 64]> new_cache_5_internal_tensor_assign_2 = identity(x = cache2)[name = tensor<string, []>("new_cache_5_internal_tensor_assign_2")];
             tensor<fp32, [2, 1, 512, 16, 64]> new_cache_7_internal_tensor_assign_2 = identity(x = cache3)[name = tensor<string, []>("new_cache_7_internal_tensor_assign_2")];
@@ -14,6 +17,5 @@ program(1.0)
             tensor<fp32, [1]> var_1671 = add(x = position3, y = valid_len)[name = tensor<string, []>("var_1671")];
             tensor<fp32, [1]> var_2082 = add(x = position4, y = valid_len)[name = tensor<string, []>("var_2082")];
             tensor<fp32, [1]> var_2310 = add(x = position5, y = valid_len)[name = tensor<string, []>("var_2310")];
-            tensor<fp32, [1, 256, 1024]> conditioning_tmp = identity(x = conditioning)[name = tensor<string, []>("conditioning_tmp")];
         } -> (new_cache_1_internal_tensor_assign_2, new_cache_3_internal_tensor_assign_2, new_cache_5_internal_tensor_assign_2, new_cache_7_internal_tensor_assign_2, new_cache_9_internal_tensor_assign_2, new_cache_internal_tensor_assign_2, var_438, var_849, var_1260, var_1671, var_2082, var_2310);
 }

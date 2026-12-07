@@ -5,7 +5,9 @@ struct SpeechChunk {
     let range: NSRange
     let tokens: [Int]
     let trailingFrames: Int
-    var frameLimit: Int { Int(ceil((Double(tokens.count) / 3 + 2) * 12.5)) }
+    static let tokenLimit = 50
+    static func frameLimit(tokens: Int) -> Int { Int(ceil((Double(tokens) / 3 + 2) * 12.5)) }
+    var frameLimit: Int { Self.frameLimit(tokens: tokens.count) }
 
 }
 
@@ -47,7 +49,7 @@ struct SpeechChunks {
                 end = scalars.index(after: end)
                 normalized.unicodeScalars.append(scalar)
                 let tokens = encode(Self.prepared(normalized))
-                if tokens.count > 50 {
+                if tokens.count > SpeechChunk.tokenLimit {
                     if let split, split > start {
                         best = split
                         bestTokens = splitTokens

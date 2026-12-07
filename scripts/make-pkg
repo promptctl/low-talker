@@ -52,7 +52,7 @@ family="${input_method_id%%low-talker.*}low-talker."
 # package's name is what the app carries; and no package is made of a bundle signed with
 # anything but what project.yml declares for it, or carrying a program but its own. All three
 # are scripts/variant's.
-variant=$("$(dirname "$0")/variant" "$app" "$app_entitlements" "$input_method" "$input_method_entitlements")
+variant=$("$(dirname "$0")/variant" "$app" "$app_entitlements" "$input_method" "$input_method_entitlements" "$(dirname "$app_entitlements")/LowTalkerSpeech.entitlements")
 echo "make-pkg: $app is the $variant build" >&2
 # Where the two land. InstalledInputMethod.systemDirectory is the app's reading of the second.
 app_path="/Applications/$(basename "$app")"

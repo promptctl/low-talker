@@ -81,14 +81,14 @@ public struct Menu {
     }
 
     public enum Action: Sendable {
-        case bringBackDismissed, discardKeptSpeech, openSetUp, openBench, toggleOpenAtLogin, toggleReturnHold,
+        case bringBackDismissed, discardKeptSpeech, openSetUp, openBench, openVoices, toggleOpenAtLogin, toggleReturnHold,
              toggleServing, openNotices, quit
 
         /// The key that, with Command, chooses the item: Quit's alone, as every Mac app's.
         public var keyEquivalent: String {
             switch self {
             case .quit: "q"
-            case .bringBackDismissed, .discardKeptSpeech, .openSetUp, .openBench, .toggleOpenAtLogin, .toggleReturnHold,
+            case .bringBackDismissed, .discardKeptSpeech, .openSetUp, .openBench, .openVoices, .toggleOpenAtLogin, .toggleReturnHold,
                  .toggleServing, .openNotices: ""
             }
         }
@@ -172,6 +172,7 @@ public struct Menu {
         // The way into the guided setup, always there, and saying how much is left in it.
         let left = r.readiness.unmet.count
         rows.append(.item("\(GuidedSetup.title)\(left == 0 ? "" : " (\(left) left)")", .openSetUp, check: nil))
+        rows.append(.item("Voices…", .openVoices, check: nil))
         rows.append(.item("Benchmark…", .openBench, check: nil))
         let login: Check = switch r.openAtLogin {
         case .on: .on

@@ -77,6 +77,31 @@ private func stubSynthesizer(eosLogit: Float = 0) throws -> PocketSynthesizer {
         #expect(decisions == Array(repeating: false, count: 10) + [true])
     }
 
+    @Test func recordingLimitAndEncoderStateMatchTheCheckpoint() async throws {
+        #expect(VoiceRecording.maximumDuration == 10)
+        #expect(throws: RecordingError.tooLong) { try VoiceRecording(samples: Array(repeating: 0, count: VoiceRecording.maximumSampleCount + 1)) }
+        #expect(throws: RecordingError.invalidAudio) { try VoiceRecording(samples: []) }
+        #expect(throws: RecordingError.invalidAudio) { try VoiceRecording(samples: [.greatestFiniteMagnitude]) }
+        #expect(throws: RecordingError.invalidAudio) { try VoiceRecording(samples: [.nan]) }
+        let bos = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: bos) }
+        try Data(count: 1024 * 4).write(to: bos)
+        let encoder = try PocketVoiceEncoder(encoder: fixtures.appending(path: "mimi_encoder.mlmodelc"),
+                                             prefill: fixtures.appending(path: "cond_prefill.mlmodelc"), bos: bos)
+        let samples = Array(repeating: Float(0.1), count: SpeechFrame.sampleCount + 1)
+        let snapshot = try await encoder.encode(VoiceRecording(samples: samples))
+        let cache = try VoiceCache(snapshot)
+        #expect(cache.positions == Array(repeating: 3, count: VoiceCache.layers))
+        #expect(cache.caches.allSatisfy { $0.count == 2 * 3 * 1024 * 4 })
+        let first = cache.caches[0].withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+        let expected = Float(samples.count) * 0.1 / Float(VoiceRecording.encoderWindow)
+        #expect(abs(first - expected) < 0.00001)
+        let inverse = try await encoder.encode(VoiceRecording(samples: samples.map { -$0 }))
+        let inverseCache = try VoiceCache(inverse)
+        let other = inverseCache.caches[0].withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+        #expect(abs(other + expected) < 0.00001)
+    }
+
     @Test func aChunkWithoutAnEndSignalReportsTruncation() async throws {
         let synth = try stubSynthesizer(eosLogit: -8)
         let voice = try VoiceConditioning(snapshot: Data(contentsOf: fixtures.appending(path: "stub.safetensors")))

@@ -43,6 +43,51 @@ struct VoiceCache {
         self.caches = caches
     }
 
+    static func emptyState() throws -> [String: MLMultiArray] {
+        var state: [String: MLMultiArray] = [:]
+        for i in 0..<layers {
+            state["cache\(i)"] = try tensor([2, 1, capacity, 16, 64])
+            state["position\(i)"] = try tensor([1])
+        }
+        return state
+    }
+
+    static func snapshot(of state: [String: MLMultiArray], count: Int) throws -> VoiceConditioning {
+        var header: [String: Tensor] = [:], payload = Data()
+        func append(_ key: String, type: String, shape: [Int], bytes: Data) {
+            header[key] = Tensor(dtype: type, shape: shape, data_offsets: [payload.count, payload.count + bytes.count])
+            payload.append(bytes)
+        }
+        let extent = count * width
+        for i in 0..<layers {
+            guard let cache = state["cache\(i)"], let position = state["position\(i)"],
+                  position[0].floatValue == Float(count), cache.dataType == .float32,
+                  cache.shape.map(\.intValue) == [2, 1, capacity, 16, 64] else {
+                throw PackError.invalid("encoder prefill cache")
+            }
+            let prefix = "transformer.layers.\(i).self_attn/"
+            append(prefix + "offset", type: "I64", shape: [1], bytes: withUnsafeBytes(of: Int64(count).littleEndian) { Data($0) })
+            var packed: [Float] = []
+            packed.reserveCapacity(2 * extent)
+            for start in [0, capacity * width] {
+                for j in start..<start + extent {
+                    let value = cache[j].floatValue
+                    guard value.isFinite else { throw PackError.invalid("non-finite encoded voice cache") }
+                    packed.append(value)
+                }
+            }
+            append(prefix + "cache", type: "F32", shape: [2, 1, count, 16, 64], bytes: packed.withUnsafeBytes { Data($0) })
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var encoded = try encoder.encode(header)
+        encoded.append(contentsOf: repeatElement(0x20, count: (8 - encoded.count % 8) % 8))
+        var result = withUnsafeBytes(of: UInt64(encoded.count).littleEndian) { Data($0) }
+        result.append(encoded)
+        result.append(payload)
+        return VoiceConditioning(snapshot: result)
+    }
+
     func expanded() throws -> [String: MLMultiArray] {
         var state: [String: MLMultiArray] = [:]
         for layer in 0..<Self.layers {

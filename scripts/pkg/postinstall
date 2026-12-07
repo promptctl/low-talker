@@ -110,6 +110,11 @@ lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 key=AppleEnabledThirdPartyInputSources
 installed=$(for bundle in "/Library/Input Methods"/*.app; do identifier "$bundle" || true; done)
 for uid in $(ps -axo uid=,comm= | awk '$1 != 0 && $2 ~ /\/loginwindow$/ { print $1 }' | sort -u); do
+  # Add the installed provider in this login session so the system can query
+  # its voices without waiting for a launch of the containing app.
+  if ! as_user "$uid" /usr/bin/pluginkit -a "$app/Contents/PlugIns/LowTalkerSpeech.appex"; then
+    say "could not register the speech provider for uid $uid"; failed=1
+  fi
   if as_user "$uid" "$lsregister" -f "$app" "/Library/Input Methods/$input_method_name"; then
     say "registered both bundles with LaunchServices for uid $uid"
   else

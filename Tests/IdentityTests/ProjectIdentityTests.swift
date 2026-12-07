@@ -32,11 +32,28 @@ private let repository = URL(fileURLWithPath: #filePath)
             .filter { $0["PRODUCT_BUNDLE_IDENTIFIER"] != nil }
     }
 
-    /// One app and one input method, and nothing else: a second bundle under a name of its
+    /// The app, its input method, and its speech extension: a second bundle under a name of its
     /// own is a second installation, which is what a build must not be able to make.
-    @Test func theProjectBuildsOneAppAndItsInputMethodAndNothingElse() throws {
+    @Test func theProjectBuildsOneAppWithItsInputMethodAndSpeechProvider() throws {
         let identifiers = try Self.bundleConfigurations().compactMap { $0["PRODUCT_BUNDLE_IDENTIFIER"] }
-        #expect(Set(identifiers) == [AppIdentity.bundleIdentifier, AppIdentity.inputMethodBundleIdentifier])
+        #expect(Set(identifiers) == [AppIdentity.bundleIdentifier, AppIdentity.inputMethodBundleIdentifier, AppIdentity.speechProviderBundleIdentifier])
+    }
+
+    @Test func mobileHostAndSpeechProviderShareTheirVoiceGroupAndRegisterSpeech() throws {
+        let generated = repository.appending(path: "App/Generated")
+        for target in ["LowTalkerMobile", "LowTalkerMobileSpeech"] {
+            let file = generated.appending(path: target + ".entitlements")
+            let entitlement = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: [String]])
+            #expect(entitlement == ["com.apple.security.application-groups": ["group." + AppIdentity.bundleIdentifier + ".voices"]])
+        }
+        let url = generated.appending(path: "LowTalkerMobileSpeech-Info.plist")
+        let info = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+        let ext = try #require(info["NSExtension"] as? [String: Any])
+        #expect(ext["NSExtensionPointIdentifier"] as? String == "com.apple.AudioUnit")
+        let attributes = try #require(ext["NSExtensionAttributes"] as? [String: Any])
+        let component = try #require((attributes["AudioComponents"] as? [[String: Any]])?.first)
+        #expect(component["type"] as? String == "ausp")
+        #expect(component["subtype"] as? String == AppIdentity.speechComponentSubtype)
     }
 
     /// The name every dialog, list and the menu bar put in front of a person.

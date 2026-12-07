@@ -1,0 +1,11 @@
+program(1.0)
+[buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3510.2.1"}, {"coremlc-version", "3505.4.1"}})]
+{
+    func main<ios17>(tensor<fp32, [1, 1, 240000]> audio) {
+            tensor<int32, [1]> reduce_mean_0_axes_0 = const()[name = tensor<string, []>("reduce_mean_0_axes_0"), val = tensor<int32, [1]>([2])];
+            tensor<bool, []> reduce_mean_0_keep_dims_0 = const()[name = tensor<string, []>("reduce_mean_0_keep_dims_0"), val = tensor<bool, []>(true)];
+            tensor<fp32, [1, 1, 1]> reduce_mean_0 = reduce_mean(axes = reduce_mean_0_axes_0, keep_dims = reduce_mean_0_keep_dims_0, x = audio)[name = tensor<string, []>("reduce_mean_0")];
+            tensor<int32, [3]> conditioning_reps_0 = const()[name = tensor<string, []>("conditioning_reps_0"), val = tensor<int32, [3]>([1, 125, 1024])];
+            tensor<fp32, [1, 125, 1024]> conditioning = tile(reps = conditioning_reps_0, x = reduce_mean_0)[name = tensor<string, []>("conditioning")];
+        } -> (conditioning);
+}
