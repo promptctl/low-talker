@@ -57,9 +57,10 @@ public struct Executor {
         /// The text as it landed, which the input method fitted to the field: what a take-back
         /// finds there. Never said: it is the person's words.
         public let landed: String
-        /// How many characters of the field's own it took the place of, nil where the input method
-        /// did not say: it could not read the field, or is of a build before it read one.
-        public let replaced: Int?
+        /// The field's own text it took the place of, what a cancel puts back, nil where the input
+        /// method did not say: it could not read the field, or is of a build before it said. Never
+        /// said, as `landed` is not.
+        public let replaced: String?
         public var characters: Int { landed.count }
         /// The app whose cursor took the words, as the input method names it - not
         /// necessarily the one in front at key-down: the person can move between the chord
@@ -71,7 +72,7 @@ public struct Executor {
 
         public var description: String {
             "inserted \(counted(characters, "character", "characters")) at the cursor in \(into.rawValue), "
-                + (replaced.map { "in place of \(counted($0, "character", "characters")), " } ?? "in place of what the input method did not say, ")
+                + (replaced.map { "in place of \(counted($0.count, "character", "characters")), " } ?? "in place of what the input method did not say, ")
                 + "\(since.rawValue) to acknowledged \(Int(acknowledged / .milliseconds(1))) ms"
         }
     }
@@ -98,20 +99,19 @@ public struct Executor {
         return done
     }
 
-    /// Takes back what a cancelled dictation's own inserts put at the cursor, from the app the
-    /// latest of them went to: the stretch from its first word to the caret is replaced by the
-    /// earlier dictation inside it. The input method reads the field before it changes it, and
-    /// refuses, changing nothing, when that stretch is not there.
+    /// Takes back what a cancelled dictation's own inserts put at the cursor, as `request` says.
+    /// The input method reads the field before it changes it, and refuses, changing nothing,
+    /// when the stretch it names is not there.
     ///
-    /// Not an insert of words, so not `insert`: nothing is carried ahead of it, and a press none
-    /// of whose own words landed is not asked at all, since replacing nothing is not a request.
-    /// Throws as `insert` does, and a failure that may have landed is not retried: a second
-    /// take-back could remove words that are not this dictation's. [LAW:no-silent-failure]
-    func takeBack(_ landed: TakeBack, from last: Performed) async throws(InsertFailure) {
-        guard !landed.replacing.isEmpty else { return }
+    /// Not an insert of words, so not `insert`: nothing is carried ahead of it. Throws as `insert`
+    /// does, and a failure that may have landed is not retried: a second take-back could remove
+    /// words that are not this dictation's. [LAW:no-silent-failure]
+    func takeBack(_ request: TakeBack.Request) async throws(InsertFailure) {
         let started = clock.now
-        // What stays is counted as the input method answered it landed, fitted again where it now sits.
-        let left = try await inserter.insert(InsertRequest(landed.leaving, into: .app(last.into.rawValue), replacing: landed.replacing)).text.utf16.count
-        log.info("took back \(landed.replacing.utf16.count - left, privacy: .public) UTF-16 units from \(last.into.rawValue, privacy: .public), replacing \(landed.replacing.utf16.count, privacy: .public) before the caret with \(left, privacy: .public) of earlier dictation, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
+        // What stays is counted as the input method answered it landed: the earlier dictation
+        // fitted again where it now sits, then the restored text as it was.
+        let left = try await inserter.insert(request.insert).text.utf16.count
+        let restored = request.takeBack.restoring.utf16.count
+        log.info("took back \(request.takeBack.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(request.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
     }
 }

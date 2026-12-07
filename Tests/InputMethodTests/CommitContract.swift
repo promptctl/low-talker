@@ -18,10 +18,12 @@ import Testing
     /// A field holding `before`, its caret at the end, then `request` committed into it.
     static let cases: [(before: String, request: InsertRequest)] = [
         ("say ", InsertRequest("🫠 hello", into: .app(into))),
-        ("say 🫠 hello", InsertRequest("", into: .app(into), replacing: "🫠 hello")),
-        ("Say old words hello", InsertRequest("old words", into: .app(into), replacing: "old words hello")),
-        ("say goodbye", InsertRequest("", into: .app(into), replacing: "hello")),
-        ("hi", InsertRequest("", into: .app(into), replacing: "hello there")),
+        ("say 🫠 hello", InsertRequest("", into: .app(into), takeBack: .init(replacing: "🫠 hello")!)),
+        ("Say old words hello", InsertRequest("old words", into: .app(into), takeBack: .init(replacing: "old words hello")!)),
+        ("say goodbye", InsertRequest("", into: .app(into), takeBack: .init(replacing: "hello")!)),
+        ("hi", InsertRequest("", into: .app(into), takeBack: .init(replacing: "hello there")!)),
+        ("say hello", InsertRequest("", into: .app(into), takeBack: .init(replacing: "hello", restoring: "🫠 morning")!)),
+        ("Say old words hello", InsertRequest("old words", into: .app(into), takeBack: .init(replacing: "old words hello", restoring: " morning")!)),
     ]
 
     @MainActor

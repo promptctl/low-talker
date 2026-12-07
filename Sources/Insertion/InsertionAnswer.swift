@@ -31,42 +31,74 @@ public enum Destination: Codable, Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// An insert as the input method is asked it: the words, where they may go, and what they
-/// replace.
+/// An insert as the input method is asked it: the words, where they may go, and what they replace.
 public struct InsertRequest: Codable, Equatable, Sendable {
+    /// Dictation, which the input method fits to the text around it.
     public let text: String
     public let destination: Destination
-    /// The text immediately before the caret that this commit takes the place of: empty for
-    /// every ordinary insert, and what a cancelled dictation's inserts put there when it takes
-    /// its own words back, with `text` the earlier dictation among them.
-    /// [LAW:dataflow-not-control-flow] One request whose value says what it replaces, nothing
-    /// for an insert, rather than a second kind of request.
-    public let replacing: String
+    /// Nil for a dictation, which goes in at the selection.
+    /// [LAW:dataflow-not-control-flow] One request whose value says what it replaces, rather than a
+    /// second kind of request.
+    public let takeBack: TakeBack?
 
-    public init(_ text: String, into destination: Destination, replacing: String = "") {
-        self.text = text
-        self.destination = destination
-        self.replacing = replacing
+    /// A cancelled dictation taking its own words back: `text`, the earlier dictation among them,
+    /// goes in place of them, then the field's own text they took the place of, so the earlier
+    /// dictation stays where it landed and the person's text returns where the words were.
+    ///
+    /// [LAW:types-are-the-program] Only a take-back restores, so text to restore cannot be asked
+    /// without the words it goes back in place of, and a take-back is proved by finding those words
+    /// before the caret (`Replacement`), so it names some: words found at any caret prove nothing.
+    public struct TakeBack: Equatable, Sendable {
+        /// The text immediately before the caret that the commit takes the place of. Never empty.
+        public let replacing: String
+        /// The field's own text that goes in after `text`, as it was and never fitted. The person's
+        /// words, so no line says it.
+        public let restoring: String
+
+        /// Nil where `replacing` is empty, which no field could prove.
+        public init?(replacing: String, restoring: String = "") {
+            guard !replacing.isEmpty else { return nil }
+            (self.replacing, self.restoring) = (replacing, restoring)
+        }
+    }
+
+    public init(_ text: String, into destination: Destination) {
+        (self.text, self.destination, self.takeBack) = (text, destination, nil)
+    }
+
+    public init(_ text: String, into destination: Destination, takeBack: TakeBack) {
+        (self.text, self.destination, self.takeBack) = (text, destination, takeBack)
     }
 
     // A field at its default is left out of the JSON and an absent one reads as its default,
     // so an ordinary insert is the same bytes to an input method that knows a field as to one
     // that does not. Every field a later build adds keeps this rule, or the input methods
-    // before it refuse every request it writes (`Wire.request(of:)`).
-    private enum CodingKeys: CodingKey { case text, destination, replacing }
+    // before it refuse every request it writes (`Wire.request(of:)`). A take-back is a request
+    // naming what it replaces, and `restoring` is read only with it: on a dictation it is lost in
+    // the reading, which `Wire.request(of:)` refuses.
+    private enum CodingKeys: CodingKey { case text, destination, replacing, restoring }
 
+    /// [LAW:parse-dont-validate] A take-back naming nothing is no request, never a dictation, which
+    /// would replace the selection.
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            try fields.decode(String.self, forKey: .text), into: try fields.decode(Destination.self, forKey: .destination),
-            replacing: try fields.decodeIfPresent(String.self, forKey: .replacing) ?? "")
+        let (text, destination) = (try fields.decode(String.self, forKey: .text), try fields.decode(Destination.self, forKey: .destination))
+        guard let replacing = try fields.decodeIfPresent(String.self, forKey: .replacing) else {
+            self.init(text, into: destination)
+            return
+        }
+        guard let takeBack = TakeBack(replacing: replacing, restoring: try fields.decodeIfPresent(String.self, forKey: .restoring) ?? "") else {
+            throw DecodingError.dataCorruptedError(forKey: .replacing, in: fields, debugDescription: "a take-back names no words to find before the caret")
+        }
+        self.init(text, into: destination, takeBack: takeBack)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
         try fields.encode(text, forKey: .text)
         try fields.encode(destination, forKey: .destination)
-        try fields.encodeIfPresent(replacing.isEmpty ? nil : replacing, forKey: .replacing)
+        try fields.encodeIfPresent(takeBack?.replacing, forKey: .replacing)
+        try fields.encodeIfPresent(takeBack.flatMap { $0.restoring.isEmpty ? nil : $0.restoring }, forKey: .restoring)
     }
 }
 
@@ -87,18 +119,27 @@ public enum InsertionAnswer: Codable, Equatable, Sendable {
     /// caller to name the app from what it remembered, and a log line naming the wrong
     /// window is worse than one naming none. [FRAMING:representation]
     ///
-    /// `landed` is the text as it went in, fitted to the field, and `replaced` how many characters
+    /// `landed` is the text as it went in, fitted to the field, and `replaced` the field's own text
     /// it took the place of, the selection or the words a take-back named, nil where the field
-    /// could not be read. Both are
-    /// absent from an input method of a build before it fitted words, which commits the text as
-    /// sent and says nothing of the field; `characters` is said for an app of that build.
-    case inserted(characters: Int, into: String, landed: String?, replaced: Int?)
+    /// could not be read: what a cancel puts back. Both are the person's words, so no line says
+    /// them. Both are absent from an input method of a build before it fitted words, which commits
+    /// the text as sent and says nothing of the field; `characters` is said for an app of that build.
+    case inserted(characters: Int, into: String, landed: String?, replaced: String?)
     /// Not committed, and why.
     case refused(Refusal)
     /// Handed to the client in front, which did not take them within the input method's
     /// bound. Neither of the others: the words are on their way and land if the app
     /// recovers, so this is never a refusal and must never be retried.
     case notYetTaken(characters: Int, into: String)
+
+    /// The keys `inserted` crosses under: Swift's synthesized `Codable` reads a case's keys from the
+    /// enum named for it (SE-0295), so nothing calls this. alpha.12 sent `replaced` as a count. The
+    /// text goes under another key, so an app or an input method of that build reads the other's
+    /// answer as one whose field said nothing, rather than failing to read it at all.
+    private enum InsertedCodingKeys: String, CodingKey {
+        case characters, into, landed
+        case replaced = "replacedText"
+    }
 
     /// What `request`, meeting this answer, comes to for its caller: words inserted, or the
     /// failure thrown. [LAW:parse-dont-validate] The wire's sum ends here: past it a refusal or
@@ -121,7 +162,7 @@ extension InsertionAnswer: CustomStringConvertible {
         switch self {
         case let .inserted(characters, into, _, replaced):
             "inserted \(counted(characters, "character", "characters")) into \(into), "
-                + (replaced.map { "replacing \(counted($0, "character", "characters"))" } ?? "replacing what the field did not say")
+                + (replaced.map { "replacing \(counted($0.count, "character", "characters"))" } ?? "replacing what the field did not say")
         case .refused(let refusal): "refused \(refusal.rawValue)"
         case let .notYetTaken(characters, into): "not yet taken: \(counted(characters, "character", "characters")) into \(into)"
         }
@@ -161,15 +202,15 @@ public struct NotYetTaken: Error, Equatable, Sendable, InsertWarning {
     public var fate: String? { "The \(counted(characters, "character lands if it recovers; do not dictate it again.", "characters land if it recovers; do not dictate them again."))" }
 }
 
-/// Words committed at the cursor: the text as it landed, the app whose client took it, and how
-/// many characters it took the place of, the selection or the words a take-back named, nil where
+/// Words committed at the cursor: the text as it landed, the app whose client took it, and the
+/// field's own text it took the place of, the selection or the words a take-back named, nil where
 /// the field could not be read.
 public struct Inserted: Equatable, Sendable {
     public let text: String
     public let into: String
-    public let replaced: Int?
+    public let replaced: String?
 
-    public init(text: String, into: String, replaced: Int?) {
+    public init(text: String, into: String, replaced: String?) {
         self.text = text
         self.into = into
         self.replaced = replaced

@@ -35,8 +35,8 @@ import Testing
         #expect("\(performed)".hasPrefix("inserted 11 characters at the cursor in com.apple.TextEdit, in place of 0 characters, key-up to acknowledged "))
     }
 
-    /// What landed is what the input method answered landed, and the line says how much of the
-    /// field's own text it replaced, never the words.
+    /// What landed is what the input method answered landed, and what it replaced is the field's
+    /// own text it answered, which the line counts and never says.
     @Test func whatLandedIsWhatTheInputMethodAnswered() async throws {
         let inputMethod = Self.inserting(into: Self.textEdit)
         inputMethod.typing("Good morning")
@@ -46,9 +46,10 @@ import Testing
             .insert(Transcript(typed: " evening"), following: nil, since: .keyUp(.now)))
 
         #expect(performed.landed == " EVENING")
-        #expect(performed.replaced == 7)
+        #expect(performed.replaced == "morning")
         #expect(inputMethod.field == "Good  EVENING")
         #expect("\(performed)".hasPrefix("inserted 8 characters at the cursor in com.apple.TextEdit, in place of 7 characters, key-up to acknowledged "))
+        #expect(!"\(performed)".contains("morning"))
     }
 
     /// The app the outcome names is the app the input method says it reached, which is not

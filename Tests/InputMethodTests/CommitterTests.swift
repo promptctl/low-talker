@@ -29,8 +29,8 @@ import Testing
         let did = Committer.place(Self.request, turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.text == "🫠 hello")
-        #expect(turn.wait(.zero) == .answered(.inserted(characters: 7, into: cursor.application, landed: "🫠 hello", replaced: 0), seen: Self.seenLine))
-        let fitted = Commit.Fitted(replaced: 0, before: .field, rules: [])
+        #expect(turn.wait(.zero) == .answered(.inserted(characters: 7, into: cursor.application, landed: "🫠 hello", replaced: ""), seen: Self.seenLine))
+        let fitted = Commit.Fitted(replaced: "", before: .field, rules: [])
         guard case .committed(7, cursor.application, .fitted(fitted), _, _, late: false) = did else { Issue.record("\(did)"); return }
     }
 
@@ -48,15 +48,15 @@ import Testing
 
         #expect(field.calls.last == .insertText(" Hello there.", replacementRange: Self.atTheSelection))
         #expect(field.text == "Dear Sam. Hello there.")
-        #expect(turn.wait(.zero) == .answered(.inserted(characters: 13, into: cursor.application, landed: " Hello there.", replaced: 0), seen: Self.seenLine))
-        let fitted = Commit.Fitted(replaced: 0, before: .field, rules: [.trimmed, .capitalized, .spacedBefore])
+        #expect(turn.wait(.zero) == .answered(.inserted(characters: 13, into: cursor.application, landed: " Hello there.", replaced: ""), seen: Self.seenLine))
+        let fitted = Commit.Fitted(replaced: "", before: .field, rules: [.trimmed, .capitalized, .spacedBefore])
         guard case .committed(13, cursor.application, .fitted(fitted), _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
     }
 
     /// Selected text is replaced by the words, fitted to the text either side of the selection, by
-    /// the client's own rule at the selection; the answer says how much was replaced.
+    /// the client's own rule at the selection; the answer says what was replaced.
     @MainActor
     @Test func aSelectionIsReplacedByTheWordsFittedToItsNeighbours() throws {
         let field = FakeTextInputClient(holding: "Call me tomorrow, please")
@@ -68,11 +68,32 @@ import Testing
 
         #expect(field.calls.last == .insertText("today", replacementRange: Self.atTheSelection))
         #expect(field.text == "Call me today, please")
-        #expect(turn.wait(.zero) == .answered(.inserted(characters: 5, into: cursor.application, landed: "today", replaced: 8), seen: Self.seenLine))
-        let fitted = Commit.Fitted(replaced: 8, before: .field, rules: [.trimmed, .periodDropped])
+        #expect(turn.wait(.zero) == .answered(.inserted(characters: 5, into: cursor.application, landed: "today", replaced: "tomorrow"), seen: Self.seenLine))
+        let fitted = Commit.Fitted(replaced: "tomorrow", before: .field, rules: [.trimmed, .periodDropped])
         guard case .committed(5, cursor.application, .fitted(fitted), _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
+    }
+
+    /// What a dictation's answer says it replaced, sent back with a take-back of its words, leaves
+    /// the field as it was before the dictation, in every client that reads back the words it took:
+    /// a terminal reads blanks there until they are echoed, so its take-back is refused until then.
+    @MainActor
+    @Test(arguments: readToTheField.filter { $0.inserted == .readBack })
+    func aTakeBackRestoringWhatTheAnswerSaidItReplacedLeavesTheFieldAsItWas(_ profile: ClientProfile) throws {
+        let field = FakeTextInputClient(profile, holding: "Call me tomorrow, please")
+        field.select(NSRange(location: 8, length: 8))
+        let cursor = try field.cursor()
+        let dictation = Turn()
+        _ = Committer.place(InsertRequest(" today.", into: .cursorInFront), turn: dictation, inFront: { InFront.seen(.success(cursor)) })
+        guard case .answered(.inserted(_, _, let landed?, let replaced?), _) = dictation.wait(.zero) else { Issue.record("not inserted"); return }
+
+        let takeBack = Turn()
+        _ = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: landed, restoring: replaced)!), turn: takeBack,
+                            inFront: { InFront.seen(.success(cursor)) })
+
+        #expect(field.text == "Call me tomorrow, please")
+        #expect(takeBack.wait(.zero) == .answered(.inserted(characters: 8, into: cursor.application, landed: "tomorrow", replaced: "today"), seen: Self.seenLine))
     }
 
     /// A client that cannot be read takes the words as they were heard, at the selection, and
@@ -101,12 +122,12 @@ import Testing
         let cursor = try field.cursor()
         let turn = Turn()
 
-        let did = Committer.place(InsertRequest(" earlier words", into: .app(cursor.application), replacing: " Earlier words and mine"), turn: turn,
+        let did = Committer.place(InsertRequest(" earlier words", into: .app(cursor.application), takeBack: .init(replacing: " Earlier words and mine")!), turn: turn,
                                   inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.calls.last == .insertText(" Earlier words", replacementRange: NSRange(location: 5, length: 23)))
         #expect(field.text == "Done. Earlier words")
-        let fitted = Commit.Fitted(replaced: 23, before: .field, rules: [.trimmed, .capitalized, .spacedBefore])
+        let fitted = Commit.Fitted(replaced: " Earlier words and mine", before: .field, rules: [.trimmed, .capitalized, .spacedBefore])
         guard case .committed(14, cursor.application, .fitted(fitted), _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
@@ -193,7 +214,7 @@ import Testing
     private static func takingBackWhatWasJustSaid(into profile: ClientProfile) throws -> (field: FakeTextInputClient, did: [Ended.Did]) {
         let field = FakeTextInputClient(profile, holding: "say")
         let cursor = try field.cursor()
-        let did = place([InsertRequest(" hello", into: .cursorInFront), InsertRequest("", into: .app(cursor.application), replacing: "hello")],
+        let did = place([InsertRequest(" hello", into: .cursorInFront), InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "hello")!)],
                         into: cursor)
         return (field, did)
     }
@@ -223,7 +244,7 @@ import Testing
         let field = FakeTextInputClient(holding: "Start, the" + words)
         let cursor = try field.cursor()
 
-        _ = Committer.place(InsertRequest("earlier", into: .app(cursor.application), replacing: words), turn: Turn(),
+        _ = Committer.place(InsertRequest("earlier", into: .app(cursor.application), takeBack: .init(replacing: words)!), turn: Turn(),
                             inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.text == "Start, the earlier")
@@ -238,7 +259,7 @@ import Testing
 
         _ = Committer.place(Self.request, turn: Turn(), inFront: { InFront.seen(.success(cursor)) })
         #expect(field.text == "say 🫠 hello")
-        _ = Committer.place(InsertRequest("", into: .app(cursor.application), replacing: "🫠 hello"), turn: Turn(), inFront: { InFront.seen(.success(cursor)) })
+        _ = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "🫠 hello")!), turn: Turn(), inFront: { InFront.seen(.success(cursor)) })
         #expect(field.text == "say ")
     }
 
@@ -250,7 +271,7 @@ import Testing
         let cursor = try field.cursor()
         let turn = Turn()
 
-        let did = Committer.place(InsertRequest("", into: .app(cursor.application), replacing: "hello"), turn: turn, inFront: { InFront.seen(.success(cursor)) })
+        let did = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: "hello")!), turn: turn, inFront: { InFront.seen(.success(cursor)) })
 
         #expect(field.text == "say goodbye")
         #expect(turn.wait(.zero) == .answered(.refused(.wordsCannotBeTakenBack), seen: Self.seenLine))
@@ -351,7 +372,7 @@ import Testing
             }
         }
 
-        #expect(answers == ["One", " two", " three"].map { .inserted(characters: $0.count, into: "com.example.editor", landed: $0, replaced: 0) })
+        #expect(answers == ["One", " two", " three"].map { .inserted(characters: $0.count, into: "com.example.editor", landed: $0, replaced: "") })
         #expect(await field.text == "One two three")
         let said = ends.withLock { $0 }
         #expect(said.map(\.insert) == [1, 2, 3])
@@ -428,7 +449,7 @@ import Testing
             #expect(answer == .inserted(characters: 6, into: "com.apple.Safari", landed: " hello", replaced: nil))
             #expect(field.text == "say hello")
         case .toTheField:
-            #expect(answer == .inserted(characters: 6, into: "com.apple.Safari", landed: " hello", replaced: 0))
+            #expect(answer == .inserted(characters: 6, into: "com.apple.Safari", landed: " hello", replaced: ""))
             #expect(field.text == "say hello")
         }
     }
@@ -462,7 +483,7 @@ import Testing
     func aTakeBackIsAnsweredByWhetherTheClientSaysWhatPrecedesTheCaret(_ profile: ClientProfile) async throws {
         let field = FakeTextInputClient(in: "com.apple.Safari", profile, holding: "say hello")
 
-        let answer = try await Self.send(InsertRequest("", into: .app("com.apple.Safari"), replacing: "hello"), to: field)
+        let answer = try await Self.send(InsertRequest("", into: .app("com.apple.Safari"), takeBack: .init(replacing: "hello")!), to: field)
 
         switch profile.access {
         case .none:
@@ -472,7 +493,7 @@ import Testing
             #expect(answer == .refused(.wordsCannotBeTakenBack))
             #expect(field.text == "say hello")
         case .toTheField:
-            #expect(answer == .inserted(characters: 0, into: "com.apple.Safari", landed: "", replaced: 5))
+            #expect(answer == .inserted(characters: 0, into: "com.apple.Safari", landed: "", replaced: "hello"))
             #expect(field.text == "say ")
         }
     }
@@ -482,7 +503,7 @@ import Testing
         func line(_ outcome: Placed.Outcome) -> String { Placed(insert: 4, request: Self.request, outcome: outcome).description }
         let head = "insert 4 of 7 characters into the cursor in front: "
 
-        let inserted = InsertionAnswer.inserted(characters: 7, into: "com.apple.TextEdit", landed: "🫠 Hello", replaced: 0)
+        let inserted = InsertionAnswer.inserted(characters: 7, into: "com.apple.TextEdit", landed: "🫠 Hello", replaced: "")
         let notYet = InsertionAnswer.notYetTaken(characters: 7, into: "com.apple.TextEdit")
         let busy = InsertionAnswer.refused(.inputMethodIsBusy)
 
@@ -508,7 +529,7 @@ import Testing
         #expect(line(.refused(.noTextFieldHasFocus, deciding: .microseconds(1500), late: false)) == main + "refused noClientHasFocus after 1.5 ms deciding")
         #expect(line(.refused(.noTextFieldHasFocus, deciding: .microseconds(1500), late: true))
             == main + "refused noClientHasFocus after 1.5 ms deciding, after the port had answered that the input method is busy")
-        let fitted = Commit.Fitted(replaced: 5, before: .run(NSRange(location: 0, length: 3), blanks: 3), rules: [.capitalized, .spacedBefore])
+        let fitted = Commit.Fitted(replaced: "hello", before: .run(NSRange(location: 0, length: 3), blanks: 3), rules: [.capitalized, .spacedBefore])
         #expect(line(.committed(characters: 7, into: "com.apple.TextEdit", placement: .fitted(fitted),
                                 deciding: .milliseconds(2), committing: .milliseconds(12), late: false))
             == main + "2.0 ms deciding, then 12.0 ms committing 7 characters into com.apple.TextEdit in place of 5 characters, fitted: capitalized, space before; the text before it from the input method's run, its 3 units at {0, 3}, 3 of them read blank")

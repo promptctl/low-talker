@@ -213,7 +213,7 @@ public nonisolated struct Placed: Sendable, CustomStringConvertible {
         case let .notYetTaken(_, _, seen): "\(seen), still committing when time ran out"
         case let .answered(_, seen): seen
         }
-        return "insert \(insert) of \(counted(request.text.count, "character", "characters")) into \(request.destination): \(answer), \(context)"
+        return "insert \(insert) of \(counted(request.text.count + (request.takeBack?.restoring.count ?? 0), "character", "characters")) into \(request.destination): \(answer), \(context)"
     }
 }
 
@@ -250,7 +250,7 @@ public nonisolated struct Ended: Sendable, CustomStringConvertible {
             "\(main): refused \(refusal.rawValue) after \(Self.ms(deciding)) deciding" + (late ? ", after the port had answered that the input method is busy" : "")
         case let .committed(characters, application, placement, deciding, committing, late):
             "\(main): \(Self.ms(deciding)) deciding, then \(Self.ms(committing)) committing \(counted(characters, "character", "characters")) into \(application)"
-                + (placement.replaced.map { " in place of \(counted($0, "character", "characters"))" } ?? "") + ", \(placement)"
+                + (placement.replaced.map { " in place of \(counted($0.count, "character", "characters"))" } ?? "") + ", \(placement)"
                 + (late ? ", finishing after the port had answered that they were not yet taken" : "")
         }
     }

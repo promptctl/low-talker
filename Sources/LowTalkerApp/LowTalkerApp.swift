@@ -42,8 +42,9 @@ public final class LowTalkerApp {
     public private(set) var activity: Dictation.Activity = .idle
     /// Why the last press's words reached no cursor, while no press has begun since.
     public private(set) var lastFailure: String?
-    /// How much of the field's own text the last press's words took the place of, while no press
-    /// has begun since: a selection is replaced whether or not the person meant to keep it.
+    /// How much of the field's own text the last press's words took the place of and left gone,
+    /// while no press has begun since: a selection is replaced whether or not the person meant to
+    /// keep it, and only a cancel that took the words back puts it back.
     public private(set) var lastReplacement: String?
 
     /// The config this app runs on, read once at launch and again at every save: what the
@@ -690,9 +691,10 @@ public final class LowTalkerApp {
         // [LAW:no-silent-failure] The words went nowhere, or only some of them did, so the menu
         // says why.
         if case .failed(let failed) = press.outcome { lastFailure = failureLine(failed.failure) }
-        // A selection is gone however the press ended, a cancel included, so the menu says so then too.
-        lastReplacement = press.opened.flatMap { opened in
-            opened.replaced == 0 ? nil : "Last dictation replaced \(counted(opened.replaced, "selected character", "selected characters"))"
+        // A selection is gone however the press ended, unless a cancel put it back, so the menu says so
+        // after a cancel that could not.
+        lastReplacement = press.stillReplaced.flatMap { replaced in
+            replaced == 0 ? nil : "Last dictation replaced \(counted(replaced, "selected character", "selected characters"))"
         }
         ports.told(.press(press))
     }

@@ -444,7 +444,7 @@ public final class Client: CustomStringConvertible {
     /// [LAW:no-silent-failure] A take-back that cannot be proved is refused with what was found,
     /// said in the log beside the refusal the app is told.
     func decide(_ request: InsertRequest) -> Result<Commit, Refusal> {
-        Commit.decide(request, against: read(reaching: request.replacing.utf16.count), after: run).mapError { untaken in
+        Commit.decide(request, against: read(reaching: request.takeBack?.replacing.utf16.count ?? 0), after: run).mapError { untaken in
             insertLog.notice("words could not be taken back from \(self.application, privacy: .public): \(untaken.description, privacy: .public)")
             return .wordsCannotBeTakenBack
         }

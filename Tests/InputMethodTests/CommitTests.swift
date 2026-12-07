@@ -42,12 +42,12 @@ import Testing
         #expect(commit == Commit(text: " hello.", replacementRange: Self.atTheSelection, placement: .unfitted(reason), run: nil))
     }
 
-    /// A dictation replaces the selection, counted in characters as a person counts them, and
+    /// A dictation replaces the selection, which its placement carries as the field read it, and
     /// leaves its words as the run ending where they do.
-    @Test func aDictationCountsTheSelectionItReplaces() throws {
+    @Test func aDictationCarriesTheSelectionItReplaces() throws {
         let commit = try Self.dictating(" smile", against: Self.reading(before: "a ", selected: "🫠🫠"), after: nil)
         #expect(commit == Commit(text: "smile", replacementRange: Self.atTheSelection,
-                                 placement: .fitted(Commit.Fitted(replaced: 2, before: .field, rules: [.trimmed])), run: Self.run("smile", endingAt: 7)))
+                                 placement: .fitted(Commit.Fitted(replaced: "🫠🫠", before: .field, rules: [.trimmed])), run: Self.run("smile", endingAt: 7)))
     }
 
     /// Where the run ends, a field showing blanks over it, as iTerm2 does before the words are
@@ -56,7 +56,7 @@ import Testing
     @Test func aDictationWhereTheRunEndsIsFittedAfterItsWords() throws {
         let commit = try Self.dictating(" there", against: Self.reading(before: "Dear Sam." + Self.blanks(6)), after: Self.hello)
         #expect(commit == Commit(text: " there", replacementRange: Self.atTheSelection,
-                                 placement: .fitted(Commit.Fitted(replaced: 0, before: .run(NSRange(location: 9, length: 6), blanks: 5),
+                                 placement: .fitted(Commit.Fitted(replaced: "", before: .run(NSRange(location: 9, length: 6), blanks: 5),
                                                                   rules: [.trimmed, .spacedBefore])),
                                  run: Self.run(" Hello there", endingAt: 21)))
     }
@@ -91,7 +91,7 @@ import Testing
 
     /// A take-back that leaves nothing leaves no run, so the words after it are fitted to the field.
     @Test func aTakeBackLeavingNothingLeavesNoRun() throws {
-        let takenBack = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), replacing: "hello"),
+        let takenBack = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "hello")!),
                                           against: Self.reading(before: "say hello"), after: Self.run(" hello", endingAt: 9)).get()
         #expect(takenBack.run == nil)
 
@@ -131,17 +131,44 @@ import Testing
 
     /// What a take-back leaves is fitted to the text on both sides of the words it names.
     @Test func whatATakeBackLeavesIsFittedBetweenTheTextEitherSide() throws {
-        let commit = try Commit.decide(InsertRequest("small.", into: .app("com.example.editor"), replacing: "big"),
+        let commit = try Commit.decide(InsertRequest("small.", into: .app("com.example.editor"), takeBack: .init(replacing: "big")!),
                                        against: Self.reading(before: "a big", after: " dog"), after: nil).get()
         #expect(commit == Commit(text: "small", replacementRange: NSRange(location: 2, length: 3),
-                                 placement: .fitted(Commit.Fitted(replaced: 3, before: .field, rules: [.periodDropped])),
+                                 placement: .fitted(Commit.Fitted(replaced: "big", before: .field, rules: [.periodDropped])),
                                  run: Self.run("small", endingAt: 7)))
+    }
+
+    /// A take-back that restores the selection its words went in over leaves the field as it was
+    /// before them: "Good morning" with "morning" selected took "hello", and a cancel puts it back.
+    @Test func aTakeBackPutsBackTheTextItsWordsReplaced() throws {
+        let commit = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "hello", restoring: "morning")!),
+                                       against: Self.reading(before: "Good hello"), after: nil).get()
+        #expect(commit == Commit(text: "morning", replacementRange: NSRange(location: 5, length: 5),
+                                 placement: .fitted(Commit.Fitted(replaced: "hello", before: .field, rules: [])),
+                                 run: Self.run("morning", endingAt: 12)))
+    }
+
+    /// Earlier dictation the take-back leaves stays where it landed, fitted to what now follows it,
+    /// and the restored text comes after it, where the press's words were.
+    @Test func earlierDictationStaysAheadOfTheRestoredText() throws {
+        let commit = try Commit.decide(InsertRequest("old words", into: .app("com.example.editor"), takeBack: .init(replacing: "old words hello", restoring: "morning")!),
+                                       against: Self.reading(before: "Good old words hello"), after: nil).get()
+        #expect(commit.text == "old words morning")
+        #expect(commit.replacementRange == NSRange(location: 5, length: 15))
+    }
+
+    /// The restored text is the person's own and goes back as it was: no capital at a sentence's
+    /// start, no period dropped before text that continues it, no space put around it.
+    @Test func theRestoredTextIsNeverFitted() throws {
+        let commit = try Commit.decide(InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "Sure", restoring: "well then.")!),
+                                       against: Self.reading(before: "Hi. Sure", after: "and more"), after: nil).get()
+        #expect(commit.text == "well then.")
     }
 
     /// A take-back from a field that could not be read, or whose caret is a selection, is not
     /// committed, and says why.
     @Test func aTakeBackThatCannotBeProvedIsNotCommitted() {
-        let request = InsertRequest("", into: .app("com.example.editor"), replacing: "hello")
+        let request = InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "hello")!)
         #expect(Commit.decide(request, against: .unreadable(.selectionNotFound), after: nil) == .failure(.unreadable(.selectionNotFound)))
         #expect(Commit.decide(request, against: Self.reading(before: "say ", selected: "hello"), after: nil)
             == .failure(.unfound(.textIsSelected(length: 5))))
@@ -151,18 +178,18 @@ import Testing
     /// A take-back is proved against what the field reads, never the run: where the run ends, a
     /// field reading blanks there has no words to take back.
     @Test func aTakeBackWhereTheRunEndsIsProvedAgainstTheField() {
-        let request = InsertRequest("", into: .app("com.example.editor"), replacing: "Hello")
+        let request = InsertRequest("", into: .app("com.example.editor"), takeBack: .init(replacing: "Hello")!)
         #expect(Commit.decide(request, against: Self.reading(before: "Dear Sam." + Self.blanks(6)), after: Self.hello) == .failure(.unfound(.differs)))
     }
 
     /// What the commit's event says: the rules in the order they apply, and where the text before
     /// the words came from.
     @Test func thePlacementSaysWhatFittingDid() {
-        #expect(Commit.Fitted(replaced: 0, before: .field, rules: [.spacedAfter, .periodDropped, .capitalized, .spacedBefore, .trimmed])
+        #expect(Commit.Fitted(replaced: "", before: .field, rules: [.spacedAfter, .periodDropped, .capitalized, .spacedBefore, .trimmed])
             .description == "fitted: edge whitespace trimmed, closing period dropped, capitalized, space before, space after; the text before it from the field")
-        #expect(Commit.Fitted(replaced: 0, before: .run(NSRange(location: 0, length: 3), blanks: 2), rules: []).description
+        #expect(Commit.Fitted(replaced: "", before: .run(NSRange(location: 0, length: 3), blanks: 2), rules: []).description
             == "fitted, unchanged; the text before it from the input method's run, its 3 units at {0, 3}, 2 of them read blank")
-        #expect(Commit.Fitted(replaced: 0, before: .fieldOverRun(NSRange(location: 0, length: 3)), rules: []).description
+        #expect(Commit.Fitted(replaced: "", before: .fieldOverRun(NSRange(location: 0, length: 3)), rules: []).description
             == "fitted, unchanged; the text before it from the field, which reads other text over the input method's run, its 3 units at {0, 3}")
         #expect(Commit.Placement.unfitted(.noDocumentAccess).description == "unfitted, because it gives no document access")
     }
