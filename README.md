@@ -12,7 +12,7 @@ LowTalker lives in the menu bar and has no window to keep open. The default chor
 
 - **Hold** the chord while you speak and release it to finish. Words are typed as the model confirms them, so most of the text is already in place when you let go.
 - **Tap** the chord (a press under a quarter of a second) to start listening, and tap again to stop.
-- **Modes** pair a chord with a vocabulary of your own words and names. The vocabulary is handed to the model before you speak, so it spells "Brynleigh Fryslie" where it otherwise hears "Brynley Frisley".
+- **Modes** pair a chord with a vocabulary of your own words and names. LowTalker gives the model that vocabulary before you speak.
 
 The text goes in wherever the cursor is, in any app that accepts typing: TextEdit, Safari, Chrome, iTerm2 and VS Code have all been checked. It is not inserted into password fields or other fields that macOS protects with Secure Event Input.
 
