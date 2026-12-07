@@ -59,10 +59,11 @@ public nonisolated final class Committer: Sendable {
         self.told = told
     }
 
-    /// Answers `request` within `bound`, from what the main actor does with it: `inFront` is
-    /// asked there for the cursor, and the words are committed there. [LAW:no-silent-failure]
-    public func insert(_ request: InsertRequest, inFront: @escaping @MainActor @Sendable () -> InFront) -> Placed {
-        ask(request, within: bound) { turn in Self.place(request, turn: turn, inFront: inFront) }
+    /// Answers `request` within `bound`, from what the main actor does with it: `focused` says there
+    /// where a composition the request continues stands, `inFront` where any other goes, and the
+    /// words are committed there. [LAW:no-silent-failure]
+    public func insert(_ request: InsertRequest, focused: FocusedClient, inFront: @escaping @MainActor @Sendable () -> InFront) -> Placed {
+        ask(request, within: bound) { turn in Self.place(request, turn: turn, focused: focused, inFront: inFront) }
     }
 
     /// `request`'s turn on the main actor, run by `run`, whose end is told once it has run; and the
@@ -125,33 +126,59 @@ public nonisolated final class Committer: Sendable {
     /// has answered that the words were not sent.
     ///
     /// Deciding is choosing the cursor, reading its field and fitting the words to it, so a port
-    /// that gives up while the field is read has the words committed nowhere.
+    /// that gives up while the field is read has the words committed nowhere. A request continuing a
+    /// composition goes to the client it stands in, and one the app ended is answered with what it
+    /// kept, before any refusal of where new words go (`FocusedClient.continuing`).
     @MainActor
-    static func place(_ request: InsertRequest, turn: Turn<InsertRequest>, inFront: () -> InFront) -> InsertRequest.Did {
+    static func place(_ request: InsertRequest, turn: Turn<InsertRequest>, focused: FocusedClient, inFront: () -> InFront) -> InsertRequest.Did {
         guard turn.claim() else { return .letGo }
         let clock = ContinuousClock()
         let started = clock.now
         let seen = inFront()
-        let decided = seen.cursor.flatMap { cursor in cursor.decide(request).map { (cursor, $0) } }
+        let continuing = request.composition.map { focused.continuing($0, for: request.destination, whileInFrontIs: seen.frontmost) } ?? .begins
+        let target: Result<Client, Turned> = switch continuing {
+        case .begins: seen.cursor.mapError(Turned.refused)
+        case .stands(let cursor): .success(cursor)
+        case .ended(let ended): .failure(.compositionEnded(ended))
+        }
+        let decided = target.flatMap { cursor in cursor.decide(request).mapError(Turned.refused).map { (cursor, $0) } }
         let deciding = clock.now - started
         let line = seen.description
         switch decided {
-        case .failure(let refusal):
+        case .failure(.refused(let refusal)):
             let late = turn.answer(.refused(refusal), seen: line)
             return .refused(refusal, deciding: deciding, late: late)
+        case .failure(.compositionEnded(let ended)):
+            let late = turn.answer(.compositionEnded(ended), seen: line)
+            return .compositionEnded(ended, deciding: deciding, late: late)
         case .success(let (cursor, commit)):
             let characters = commit.text.count
             guard turn.begin(InsertRequest.NotYetTaken(characters: characters, application: cursor.application), seen: line) else {
                 return .letGoAfterDeciding(deciding: deciding, seen: line)
             }
             let committed = clock.now
-            cursor.commit(commit)
+            let marked = focused.commit(commit, into: cursor, for: request.composition)
             let committing = clock.now - committed
-            let late = turn.answer(.inserted(characters: characters, into: cursor.application, landed: commit.text, replaced: commit.placement.replaced),
+            let late = turn.answer(.inserted(characters: characters, into: cursor.application, landed: commit.text,
+                                             replaced: commit.replaced(after: marked), marked: marked),
                                    seen: line)
-            return .committed(characters: characters, into: cursor.application, placement: commit.placement,
+            return .committed(characters: characters, into: cursor.application, placement: commit.placement, marked: marked,
                               deciding: deciding, committing: committing, late: late)
         }
+    }
+
+    /// Why a request's words have nowhere to go.
+    private enum Turned: Error {
+        case refused(Refusal)
+        case compositionEnded(CompositionEnded)
+    }
+}
+
+extension Commit {
+    /// The field's own text this commit left replaced, once the client said what it marked: a
+    /// marking it did not report back, which alone replaced that text, was put back over it.
+    func replaced(after marked: Marked?) -> String? {
+        if case .show = marking, case .unshown? = marked { unmarking.replaced } else { placement.replaced }
     }
 }
 
@@ -306,6 +333,7 @@ nonisolated extension InsertRequest: PortRequest {
 
     public var asked: String {
         "of \(counted(text.count + (takeBack?.restoring.count ?? 0), "character", "characters")) into \(destination)"
+            + (composition.map { ", then \(counted(marking.count, "character", "characters")) marked, in \($0)" } ?? "")
     }
 
     /// The words, handed to the client, that it had not taken when the port's wait ran out.
@@ -325,9 +353,12 @@ nonisolated extension InsertRequest: PortRequest {
         /// The port answered while the cursor was being decided, so nothing was committed.
         case letGoAfterDeciding(deciding: Duration, seen: String)
         case refused(Refusal, deciding: Duration, late: Bool)
+        /// The request continues a composition the app ended, and commits nothing.
+        case compositionEnded(CompositionEnded, deciding: Duration, late: Bool)
         /// `placement` says how the words went in: the characters they took the place of, how they
         /// were fitted and where the text before them came from, or why the field could not be read.
-        case committed(characters: Int, into: String, placement: Commit.Placement, deciding: Duration, committing: Duration, late: Bool)
+        /// `marked` says what of the request's composition the client reports marked after them.
+        case committed(characters: Int, into: String, placement: Commit.Placement, marked: Marked?, deciding: Duration, committing: Duration, late: Bool)
 
         public var description: String {
             switch self {
@@ -337,9 +368,12 @@ nonisolated extension InsertRequest: PortRequest {
                 "let go after \(milliseconds(deciding)) deciding \(seen), since the port had already answered that the input method is busy; nothing was committed"
             case let .refused(refusal, deciding, late):
                 "refused \(refusal.rawValue) after \(milliseconds(deciding)) deciding" + (late ? afterBusy : "")
-            case let .committed(characters, application, placement, deciding, committing, late):
+            case let .compositionEnded(ended, deciding, late):
+                "committed nothing after \(milliseconds(deciding)) deciding: the composition was ended by \(ended.into), \(ended.kept)" + (late ? afterBusy : "")
+            case let .committed(characters, application, placement, marked, deciding, committing, late):
                 "\(milliseconds(deciding)) deciding, then \(milliseconds(committing)) committing \(counted(characters, "character", "characters")) into \(application)"
                     + (placement.replaced.map { " in place of \(counted($0.count, "character", "characters"))" } ?? "") + ", \(placement)"
+                    + (marked.map { ", \($0)" } ?? "")
                     + (late ? ", finishing after the port had answered that they were not yet taken" : "")
             }
         }

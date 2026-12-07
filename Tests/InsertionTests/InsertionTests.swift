@@ -120,6 +120,62 @@ import Testing
         #expect(Wire.request(of: before) == InsertRequest("hello", into: .cursorInFront))
     }
 
+    static let composition = Composition(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000E")!)
+
+    /// A press's words, the marking it shows after them, and the composition it names; and the
+    /// requests that end one, naming the words before it or none.
+    static let composing = [
+        InsertRequest(" hello", showing: " there", into: .cursorInFront, in: composition),
+        InsertRequest("", showing: "🫠 cafe\u{301}", into: .app("com.example.editor"), in: composition),
+        InsertRequest("", showing: "", into: .app("com.example.editor"), in: composition),
+        InsertRequest("", into: .app("com.example.editor"), replacing: "", restoring: "Sam", ending: composition),
+        InsertRequest("earlier", into: .app("com.example.editor"), replacing: "earlier hello", restoring: "", ending: composition),
+    ]
+
+    @Test(arguments: composing)
+    func aComposingRequestSurvivesTheCrossing(request: InsertRequest) {
+        #expect(Wire.request(of: Wire.request(request)) == request)
+    }
+
+    /// A composition is named only where a request carries one, and a marking only where it is
+    /// some: a press showing nothing writes the request it always did.
+    @Test func aCompositionAndAMarkingAreLeftOutWhereNone() throws {
+        let keys = { (request: InsertRequest) in try (JSONSerialization.jsonObject(with: Wire.request(request).dropFirst()) as? [String: Any]).map { $0.keys.sorted() } }
+        #expect(try keys(Self.composing[0]) == ["composition", "destination", "marking", "text"])
+        #expect(try keys(Self.composing[2]) == ["composition", "destination", "text"])
+    }
+
+    /// A take-back naming no words is proved only by the composition it ends, and a marking is
+    /// asked only within a composition and never beside a take-back: anything else is no request.
+    @Test(arguments: [
+        (#"{"text":"","destination":{"cursorInFront":{}},"replacing":"","restoring":"Sam","composition":{"id":"00000000-0000-0000-0000-00000000000E"}}"#, true),
+        (#"{"text":"","destination":{"cursorInFront":{}},"replacing":"","restoring":"Sam"}"#, false),
+        (#"{"text":"hi","destination":{"cursorInFront":{}},"marking":" there"}"#, false),
+        (#"{"text":"","destination":{"cursorInFront":{}},"replacing":"hi","marking":" there","composition":{"id":"00000000-0000-0000-0000-00000000000E"}}"#, false),
+    ])
+    func whatACompositionProvesIsARequest(json: String, isARequest: Bool) {
+        #expect((Wire.request(of: Data([Wire.requestMark]) + Data(json.utf8)) != nil) == isARequest)
+    }
+
+    @Test(arguments: [
+        InsertionAnswer.inserted(characters: 5, into: "com.example.editor", landed: "Hello", replaced: "", marked: .shown),
+        .inserted(characters: 0, into: "com.example.editor", landed: "", replaced: "Sam", marked: .cleared),
+        .inserted(characters: 5, into: "com.example.editor", landed: "hello", replaced: nil, marked: .unshown("it gives no document access")),
+        .inserted(characters: 0, into: "com.example.editor", landed: "", replaced: "", marked: .stranded(length: 6)),
+        .compositionEnded(CompositionEnded(into: "com.example.editor", kept: .committed(" Hello"))),
+        .compositionEnded(CompositionEnded(into: "com.example.editor", kept: .unknown)),
+    ])
+    func everyComposingAnswerSurvivesTheCrossing(answer: InsertionAnswer) {
+        #expect(Wire.answer(of: Wire.answer(answer)) == answer)
+    }
+
+    /// An answer to a request carrying no composition says nothing marked, so an app from before
+    /// compositions reads it as it always did.
+    @Test func anAnswerCarryingNoCompositionNamesNoMarking() throws {
+        let written = try JSONSerialization.jsonObject(with: Wire.answer(.inserted(characters: 2, into: anEditor, landed: "hi", replaced: ""))) as? [String: [String: Any]]
+        #expect(written?["inserted"].map { $0.keys.sorted() } == ["characters", "into", "landed", "replacedText"])
+    }
+
     /// An input method from before requests were read whole passes over a field it does not
     /// know, so it would do a request to take words back as one to insert nothing. It reads
     /// only requests marked 0xFF, which this build never sends, so it refuses every request this

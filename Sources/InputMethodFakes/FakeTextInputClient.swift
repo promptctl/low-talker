@@ -56,26 +56,63 @@ public nonisolated struct ClientProfile: Sendable, Equatable, CustomStringConver
         case blank
     }
 
+    /// What a client does with marked text, where someone said. bem measured a marking set at a caret
+    /// shown and reported where it stands, and a commit at NSNotFound replacing it, on every client
+    /// giving document access; nobody measured the rest, and the fake fails the case that reaches an
+    /// answer that is nil rather than guess.
+    public struct Marking: Sendable, Equatable {
+        /// What `markedRange` answers while marked text stands.
+        public enum Reports: Sendable {
+            /// Where it stands.
+            case whereItStands
+            /// Nothing, as a client giving no document access answers.
+            case nothing
+        }
+
+        /// What an empty marking does to the marked text standing.
+        public enum Emptied: Sendable {
+            /// Takes it away, the selection where it began.
+            case takesItAway
+            /// Leaves it standing.
+            case leavesIt
+        }
+
+        public let reports: Reports
+        /// Whether a marking set over the selection, or over marked text standing, replaces it, as
+        /// Apple's NSTextInputClient says `setMarkedText` does. Nil: nobody measured it.
+        public let replaces: Bool?
+        public let emptied: Emptied?
+
+        /// bem's cells: shown and reported where it stands, and nothing more said.
+        public static let measured = Marking(reports: .whereItStands, replaces: nil, emptied: nil)
+        /// Apple's NSTextInputClient contract for `setMarkedText`, which every composing input method
+        /// relies on: it replaces the selection or the marked text, and an empty one takes it away.
+        public static let composing = Marking(reports: .whereItStands, replaces: true, emptied: .takesItAway)
+    }
+
     public let description: String
     public let access: Access
     public let overflow: Overflow?
     public let pastTheEnd: PastTheEnd
     public let inserted: Inserted
+    /// Nil for a client nobody saw take marked text: every one giving no document access.
+    public let marking: Marking?
 
     init(_ description: String, access: Access, overflow: Overflow? = nil, pastTheEnd: PastTheEnd = .answersNothing,
-         inserted: Inserted = .readBack) {
+         inserted: Inserted = .readBack, marking: Marking? = nil) {
         self.description = description
         self.access = access
         self.overflow = overflow
         self.pastTheEnd = pastTheEnd
         self.inserted = inserted
+        self.marking = marking
     }
 
     /// TextEdit and Notes: the full tier.
-    public static let appKit = ClientProfile("an AppKit text view", access: .toTheField)
+    public static let appKit = ClientProfile("an AppKit text view", access: .toTheField, marking: .measured)
     /// Safari's and Chrome's `<textarea>` and contenteditable: the partial tier. Its `length()` of 0
     /// is not a call the port makes, so it is not modelled.
-    public static let webKitTextArea = ClientProfile("a WebKit <textarea>", access: .toTheField)
+    public static let webKitTextArea = ClientProfile("a WebKit <textarea>", access: .toTheField, marking: .measured)
     /// Safari's and Chrome's `<input>`, measured as `<input maxlength=10>`: the none tier, before and
     /// after an insert. What it keeps of words past its `maxlength` is unmeasured, and the profiles
     /// in `possible` give each answer.
@@ -128,6 +165,17 @@ public nonisolated struct ClientProfile: Sendable, Equatable, CustomStringConver
     /// (low-voice-edit-1jf.jwr).
     public static let iTerm2 = ClientProfile("iTerm2's terminal reading its screen, blank where words just went", access: .toTheField,
                                              inserted: .blank)
+    /// An AppKit text view taking marked text as Apple's NSTextInputClient says: a marking replaces
+    /// the selection or the marked text there, and an empty one takes it away. bem set marked text
+    /// only at a caret, then committed over it.
+    public static let composing = ClientProfile("an AppKit text view composing as NSTextInputClient says", access: .toTheField,
+                                                marking: .composing)
+    /// If a client giving document access showed marked text and did not report where.
+    public static let composingUnreported = ClientProfile("a text view composing and not reporting its marked text", access: .toTheField,
+                                                          marking: Marking(reports: .nothing, replaces: true, emptied: .takesItAway))
+    /// If an empty marking left the marked text standing.
+    public static let composingLeavingEmptied = ClientProfile("a text view composing and keeping marked text an empty marking was set over",
+                                                              access: .toTheField, marking: Marking(reports: .whereItStands, replaces: true, emptied: .leavesIt))
 
     /// Every answer nobody measured, so a behavior run under all of them holds whichever the
     /// client gives.
@@ -137,6 +185,7 @@ public nonisolated struct ClientProfile: Sendable, Equatable, CustomStringConver
         webKitLimitedTextAreaAnsweringAll,
         iTerm2Blind, iTerm2SelectionOnly, iTerm2,
         documentAccessWithoutSelection, appKitAnsweringWhatIsThere,
+        composing, composingUnreported, composingLeavingEmptied,
     ]
 
     /// Every profile, measured and possible: what a behavior that depends on a client's answers
@@ -160,6 +209,9 @@ public final class FakeTextInputClient: TextInputClient {
     public private(set) var text: String
     /// The selection, in UTF-16 units as `NSRange` counts; a caret is a selection of length 0.
     public private(set) var selection: NSRange
+    /// Where marked text stands in `text`, which holds it as an AppKit text view's storage does, or
+    /// nil where none does.
+    public private(set) var marked: NSRange?
     /// `text` as the reads show it where the profile's inserted words read blank: every unit
     /// `insertText` put in a blank, and what the field held before untouched. Changed by the same
     /// replacement as `text`, so the two always count the same units.
@@ -183,6 +235,8 @@ public final class FakeTextInputClient: TextInputClient {
         case selectedRange
         case string(in: NSRange)
         case insertText(String, replacementRange: NSRange)
+        case markedRange
+        case setMarkedText(String, selectionRange: NSRange, replacementRange: NSRange)
     }
 
     /// Every call made on the client, in order: each is a call into an app that may be hung.
@@ -211,6 +265,19 @@ public final class FakeTextInputClient: TextInputClient {
     public func select(_ range: NSRange) {
         guard unkept == nil else { return answeredAfterUnkept("select(\(range))") }
         selection = range
+    }
+
+    /// The client ends the composition on its own, keeping its marked text as the field's, as a
+    /// client that unmarks it without asking the input method does.
+    public func endComposition() {
+        marked = nil
+    }
+
+    /// The person types `typed` into the field, which goes in over the marked text where some
+    /// stands, as a key the input method declined does, and over the selection where none does.
+    public func type(_ typed: String) {
+        replace(marked ?? selection, with: typed, shown: typed)
+        marked = nil
     }
 
     public func bundleIdentifier() -> String? {
@@ -278,14 +345,66 @@ public final class FakeTextInputClient: TextInputClient {
         Issue.record("\(call) on \(profile) after it answered words it did not keep, and nobody said what it does then")
     }
 
-    /// As the measured clients take it: at NSNotFound the words replace the selection, an explicit
-    /// range is honoured only with document access, and the field keeps of what its `maxLength` has
-    /// no room for what the profile's overflow says, leaving the caret after what it kept.
+    /// Fails the case at an answer nobody gave, saying which, rather than guess one.
+    private func unsaid(_ what: String) {
+        Issue.record("\(what)")
+    }
+
+    /// Where the marked text stands, as the profile reports it: nowhere, for a client reporting none.
+    public func markedRange() -> NSRange {
+        calls.append(.markedRange)
+        return switch (profile.marking?.reports, marked) {
+        case let (.whereItStands?, marked?): marked
+        default: NSRange(location: NSNotFound, length: 0)
+        }
+    }
+
+    /// As the profile's marking says: the marking goes in over the marked text, or the selection
+    /// where none stands, and is marked there, the selection put where `selectionRange` says within
+    /// it. An empty one takes the marked text away, or leaves it, as the profile says. Over text
+    /// that is there - selected or marked - and wherever nobody said, the fake fails the case.
+    public func setMarkedText(_ text: String, selectionRange: NSRange, replacementRange: NSRange) {
+        calls.append(.setMarkedText(text, selectionRange: selectionRange, replacementRange: replacementRange))
+        guard let marking = profile.marking else { return unsaid("setMarkedText on \(profile), which nobody saw take marked text") }
+        guard replacementRange.location == NSNotFound else { return unsaid("setMarkedText on \(profile) was given \(replacementRange)") }
+        let target = marked ?? selection
+        if text.isEmpty, marked != nil {
+            switch marking.emptied {
+            case .takesItAway?: break
+            case .leavesIt?: return
+            case nil: return unsaid("an empty marking was set over the marked text of \(profile), and nobody said what it does")
+            }
+        }
+        guard target.length == 0 || marking.replaces == true else {
+            return unsaid("a marking was set over \(target.length) units of \(profile), and nobody measured it replacing them")
+        }
+        replace(target, with: text)
+        marked = text.isEmpty ? nil : NSRange(location: target.location, length: text.utf16.count)
+        selection = NSRange(location: target.location + selectionRange.location, length: selectionRange.length)
+    }
+
+    /// `range` of the field holding `words` in place of what it held, the caret after them: shown
+    /// blank where the input method put them, as its inserted words are, unless `shown` says otherwise.
+    private func replace(_ range: NSRange, with words: String, shown typed: String? = nil) {
+        text = (text as NSString).replacingCharacters(in: range, with: words)
+        shown = (shown as NSString).replacingCharacters(in: range, with: typed ?? String(repeating: " ", count: words.utf16.count))
+        selection = NSRange(location: range.location + words.utf16.count, length: 0)
+    }
+
+    /// As the measured clients take it: at NSNotFound the words replace the marked text, or the
+    /// selection where none stands, an explicit range is honoured only with document access, and the
+    /// field keeps of what its `maxLength` has no room for what the profile's overflow says, leaving
+    /// the caret after what it kept.
     public func insertText(_ words: String, replacementRange range: NSRange) {
         calls.append(.insertText(words, replacementRange: range))
         duringInsert()
         guard unkept == nil else { return answeredAfterUnkept("insertText(\(words.debugDescription), \(range))") }
-        let replaced = range.location == NSNotFound || profile.access == .none ? selection : range
+        // Nobody measured an explicit range given beside marked text, so the fake answers none.
+        guard range.location == NSNotFound || marked == nil else {
+            return unsaid("insertText into \(profile) was given \(range) while marked text stands, and nobody measured it")
+        }
+        let replaced = range.location == NSNotFound || profile.access == .none ? marked ?? selection : range
+        marked = nil
         // No client giving document access with less than the field's text was measured taking an
         // explicit range, so the fake answers none.
         guard range.location == NSNotFound || profile.access == .none || profile.access == .toTheField else {

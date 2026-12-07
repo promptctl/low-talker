@@ -31,7 +31,8 @@ public enum Destination: Codable, Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// An insert as the input method is asked it: the words, where they may go, and what they replace.
+/// An insert as the input method is asked it: the words, where they may go, what they replace, and
+/// what the press shows marked after them.
 public struct InsertRequest: Codable, Equatable, Sendable {
     /// Dictation, which the input method fits to the text around it.
     public let text: String
@@ -40,6 +41,13 @@ public struct InsertRequest: Codable, Equatable, Sendable {
     /// [LAW:dataflow-not-control-flow] One request whose value says what it replaces, rather than a
     /// second kind of request.
     public let takeBack: TakeBack?
+    /// The press's words to show marked after `text`, as the engine wrote them: "" for none, and
+    /// none beside a take-back. Fitted with `text` as one transcript, so the words keep, once
+    /// committed, what their marking showed.
+    public let marking: String
+    /// The press's composition this request continues or begins, nil for a request of no press
+    /// showing one. [LAW:types-are-the-program] A marking is asked only within one (`init(_:showing:into:in:)`).
+    public let composition: Composition?
 
     /// A cancelled dictation taking its own words back: `text`, the earlier dictation among them,
     /// goes in place of them, then the field's own text they took the place of, so the earlier
@@ -60,14 +68,36 @@ public struct InsertRequest: Codable, Equatable, Sendable {
             guard !replacing.isEmpty else { return nil }
             (self.replacing, self.restoring) = (replacing, restoring)
         }
+
+        /// One a composition proves: the words to find run up to its marked text, so they may be none.
+        fileprivate init(proved replacing: String, restoring: String) {
+            (self.replacing, self.restoring) = (replacing, restoring)
+        }
+    }
+
+    private init(_ text: String, into destination: Destination, takeBack: TakeBack?, marking: String, composition: Composition?) {
+        (self.text, self.destination, self.takeBack, self.marking, self.composition) = (text, destination, takeBack, marking, composition)
     }
 
     public init(_ text: String, into destination: Destination) {
-        (self.text, self.destination, self.takeBack) = (text, destination, nil)
+        self.init(text, into: destination, takeBack: nil, marking: "", composition: nil)
+    }
+
+    /// Words of a press showing a composition: `text` to commit, then `marking` shown marked after
+    /// it, over whatever of `composition` stands. A marking of "" leaves nothing of it marked.
+    public init(_ text: String, showing marking: String, into destination: Destination, in composition: Composition) {
+        self.init(text, into: destination, takeBack: nil, marking: marking, composition: composition)
     }
 
     public init(_ text: String, into destination: Destination, takeBack: TakeBack) {
-        (self.text, self.destination, self.takeBack) = (text, destination, takeBack)
+        self.init(text, into: destination, takeBack: takeBack, marking: "", composition: nil)
+    }
+
+    /// A take-back that ends `composition` too, its marked text and the words before it that
+    /// `replacing` names, which may be none: the composition proves where they are, as a press that
+    /// landed nothing but its marked text over the selection it replaced takes back.
+    public init(_ text: String, into destination: Destination, replacing: String, restoring: String, ending composition: Composition) {
+        self.init(text, into: destination, takeBack: TakeBack(proved: replacing, restoring: restoring), marking: "", composition: composition)
     }
 
     // A field at its default is left out of the JSON and an absent one reads as its default,
@@ -76,21 +106,34 @@ public struct InsertRequest: Codable, Equatable, Sendable {
     // before it refuse every request it writes (`Wire.request(of:)`). A take-back is a request
     // naming what it replaces, and `restoring` is read only with it: on a dictation it is lost in
     // the reading, which `Wire.request(of:)` refuses.
-    private enum CodingKeys: CodingKey { case text, destination, replacing, restoring }
+    private enum CodingKeys: CodingKey { case text, destination, replacing, restoring, marking, composition }
 
-    /// [LAW:parse-dont-validate] A take-back naming nothing is no request, never a dictation, which
-    /// would replace the selection.
+    /// [LAW:parse-dont-validate] What no request can be is refused here and nowhere later: a
+    /// take-back naming nothing outside a composition, never a dictation, which would replace the
+    /// selection; a marking beside a take-back; and a marking outside a composition.
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let (text, destination) = (try fields.decode(String.self, forKey: .text), try fields.decode(Destination.self, forKey: .destination))
+        let (marking, composition) = (try fields.decodeIfPresent(String.self, forKey: .marking) ?? "", try fields.decodeIfPresent(Composition.self, forKey: .composition))
+        func refused(_ key: CodingKeys, _ why: String) -> DecodingError { .dataCorruptedError(forKey: key, in: fields, debugDescription: why) }
         guard let replacing = try fields.decodeIfPresent(String.self, forKey: .replacing) else {
-            self.init(text, into: destination)
+            guard let composition else {
+                guard marking.isEmpty else { throw refused(.marking, "a marking outside a composition") }
+                self.init(text, into: destination)
+                return
+            }
+            self.init(text, showing: marking, into: destination, in: composition)
             return
         }
-        guard let takeBack = TakeBack(replacing: replacing, restoring: try fields.decodeIfPresent(String.self, forKey: .restoring) ?? "") else {
-            throw DecodingError.dataCorruptedError(forKey: .replacing, in: fields, debugDescription: "a take-back names no words to find before the caret")
+        guard marking.isEmpty else { throw refused(.marking, "a marking beside a take-back") }
+        let restoring = try fields.decodeIfPresent(String.self, forKey: .restoring) ?? ""
+        if let composition {
+            self.init(text, into: destination, replacing: replacing, restoring: restoring, ending: composition)
+        } else if let takeBack = TakeBack(replacing: replacing, restoring: restoring) {
+            self.init(text, into: destination, takeBack: takeBack)
+        } else {
+            throw refused(.replacing, "a take-back names no words to find before the caret")
         }
-        self.init(text, into: destination, takeBack: takeBack)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -99,6 +142,8 @@ public struct InsertRequest: Codable, Equatable, Sendable {
         try fields.encode(destination, forKey: .destination)
         try fields.encodeIfPresent(takeBack?.replacing, forKey: .replacing)
         try fields.encodeIfPresent(takeBack.flatMap { $0.restoring.isEmpty ? nil : $0.restoring }, forKey: .restoring)
+        try fields.encodeIfPresent(marking.isEmpty ? nil : marking, forKey: .marking)
+        try fields.encodeIfPresent(composition, forKey: .composition)
     }
 }
 
@@ -133,20 +178,26 @@ public enum InsertionAnswer: Codable, Equatable, Sendable {
     /// could not be read: what a cancel puts back. Both are the person's words, so no line says
     /// them. Both are absent from an input method of a build before it fitted words, which commits
     /// the text as sent and says nothing of the field; `characters` is said for an app of that build.
-    case inserted(characters: Int, into: String, landed: String?, replaced: String?)
+    ///
+    /// `marked` is what of the request's composition the client reports marked once it is done,
+    /// absent for a request carrying none, which is every request of a build before compositions.
+    case inserted(characters: Int, into: String, landed: String?, replaced: String?, marked: Marked? = nil)
     /// Not committed, and why.
     case refused(Refusal)
     /// Handed to the client in front, which did not take them within the input method's
     /// bound. Neither of the others: the words are on their way and land if the app
     /// recovers, so this is never a refusal and must never be retried.
     case notYetTaken(characters: Int, into: String)
+    /// Not committed: the request continues a composition the app ended itself, and this is what
+    /// it kept. Only a request carrying a composition is answered so.
+    case compositionEnded(CompositionEnded)
 
     /// The keys `inserted` crosses under: Swift's synthesized `Codable` reads a case's keys from the
     /// enum named for it (SE-0295), so nothing calls this. alpha.12 sent `replaced` as a count. The
     /// text goes under another key, so an app or an input method of that build reads the other's
     /// answer as one whose field said nothing, rather than failing to read it at all.
     private enum InsertedCodingKeys: String, CodingKey {
-        case characters, into, landed
+        case characters, into, landed, marked
         case replaced = "replacedText"
     }
 
@@ -157,9 +208,10 @@ public enum InsertionAnswer: Codable, Equatable, Sendable {
     /// commits the text as sent, so that is the text that landed.
     public func outcome(of request: InsertRequest) throws(InsertFailure) -> Inserted {
         switch self {
-        case let .inserted(_, into, landed, replaced): return Inserted(text: landed ?? request.text, into: into, replaced: replaced)
+        case let .inserted(_, into, landed, replaced, marked): return Inserted(text: landed ?? request.text, into: into, replaced: replaced, marked: marked)
         case .refused(let refusal): throw .refused(refusal)
         case .notYetTaken(let characters, let into): throw .notYetTaken(NotYetTaken(characters: characters, into: into))
+        case .compositionEnded(let ended): throw .compositionEnded(ended)
         }
     }
 }
@@ -169,11 +221,13 @@ public enum InsertionAnswer: Codable, Equatable, Sendable {
 extension InsertionAnswer: CustomStringConvertible {
     public var description: String {
         switch self {
-        case let .inserted(characters, into, _, replaced):
+        case let .inserted(characters, into, _, replaced, marked):
             "inserted \(counted(characters, "character", "characters")) into \(into), "
                 + (replaced.map { "replacing \(counted($0.count, "character", "characters"))" } ?? "replacing what the field did not say")
+                + (marked.map { ", \($0)" } ?? "")
         case .refused(let refusal): "refused \(refusal.rawValue)"
         case let .notYetTaken(characters, into): "not yet taken: \(counted(characters, "character", "characters")) into \(into)"
+        case .compositionEnded(let ended): "the composition was ended by \(ended.into), \(ended.kept)"
         }
     }
 }
@@ -211,18 +265,21 @@ public struct NotYetTaken: Error, Equatable, Sendable, InsertWarning {
     public var fate: String? { "The \(counted(characters, "character lands if it recovers; do not dictate it again.", "characters land if it recovers; do not dictate them again."))" }
 }
 
-/// Words committed at the cursor: the text as it landed, the app whose client took it, and the
+/// Words committed at the cursor: the text as it landed, the app whose client took it, the
 /// field's own text it took the place of, the selection or the words a take-back named, nil where
-/// the field could not be read.
+/// the field could not be read, and what of the press's composition stands marked after it, nil for
+/// a request carrying none.
 public struct Inserted: Equatable, Sendable {
     public let text: String
     public let into: String
     public let replaced: String?
+    public let marked: Marked?
 
-    public init(text: String, into: String, replaced: String?) {
+    public init(text: String, into: String, replaced: String?, marked: Marked? = nil) {
         self.text = text
         self.into = into
         self.replaced = replaced
+        self.marked = marked
     }
 
     public var characters: Int { text.count }
@@ -425,6 +482,8 @@ public enum InsertFailure: Error, Equatable, Sendable, InsertWarning {
     case unreachable(Unreachable)
     /// This end could not write down who may answer, so it asked nobody.
     case answererUnreadable(PeerIdentity.Unreadable)
+    /// The app ended the press's composition itself, and this is what it kept.
+    case compositionEnded(CompositionEnded)
 
     public var reason: String {
         switch self {
@@ -434,6 +493,7 @@ public enum InsertFailure: Error, Equatable, Sendable, InsertWarning {
         case .notYetTaken(let notYetTaken): notYetTaken.reason
         case .unreachable(let unreachable): unreachable.reason
         case .answererUnreadable(let unreadable): "The app could not say which input method may answer it: \(unreadable)."
+        case .compositionEnded(let ended): ended.reason
         }
     }
 
@@ -444,6 +504,7 @@ public enum InsertFailure: Error, Equatable, Sendable, InsertWarning {
         case .notYetTaken(let notYetTaken): notYetTaken.fate
         case .unreachable(let unreachable): unreachable.fate
         case .answererUnreadable: "\(Words.notSent)"
+        case .compositionEnded(let ended): ended.fate
         }
     }
 
@@ -453,7 +514,7 @@ public enum InsertFailure: Error, Equatable, Sendable, InsertWarning {
         switch self {
         case .refused(let refusal): refusal.remedy
         case .refusedForAnUnknownReason: Refusal.reinstall
-        case .notYetTaken, .unreachable, .answererUnreadable: nil
+        case .notYetTaken, .unreachable, .answererUnreadable, .compositionEnded: nil
         }
     }
 
@@ -461,10 +522,11 @@ public enum InsertFailure: Error, Equatable, Sendable, InsertWarning {
     /// them yet, or sent with no answer to say what became of them. Offering such words
     /// again is the one way to type them twice. Every other failure came before a client held
     /// them, and the words are nowhere. [LAW:one-source-of-truth] `Words` says it for the
-    /// channel; this says it for every failure an `Inserter` throws.
+    /// channel; this says it for every failure an `Inserter` throws. An ended composition took
+    /// none of the request's words, and what the app kept of it may already hold them.
     public var wordsMayHaveLanded: Bool {
         switch self {
-        case .notYetTaken: true
+        case .notYetTaken, .compositionEnded: true
         case .unreachable(let unreachable): unreachable.words == .mayHaveLanded
         case .refused, .refusedForAnUnknownReason, .answererUnreadable: false
         }

@@ -39,7 +39,7 @@ import Testing
                       .contradicted(asked: NSRange(location: 0, length: 4), answered: nil)], [nil, hello])
     func aDictationIntoAnUnreadableFieldGoesInAsHeard(_ reason: Unreadable, after run: Commit.Run?) throws {
         let commit = try Self.dictating(" hello.", against: .unreadable(reason), after: run)
-        #expect(commit == Commit(text: " hello.", replacementRange: Self.atTheSelection, placement: .unfitted(reason), run: nil))
+        #expect(commit == Commit(text: " hello.", replacementRange: Self.atTheSelection, placement: .unfitted(reason), run: nil, marking: .none))
     }
 
     /// The text before the cursor is what a dictation there is fitted after: the field's before the
@@ -57,7 +57,7 @@ import Testing
     @Test func aDictationCarriesTheSelectionItReplaces() throws {
         let commit = try Self.dictating(" smile", against: Self.reading(before: "a ", selected: "🫠🫠"), after: nil)
         #expect(commit == Commit(text: "smile", replacementRange: Self.atTheSelection,
-                                 placement: .fitted(Commit.Fitted(replaced: "🫠🫠", before: .field, rules: [.trimmed])), run: Self.run("smile", endingAt: 7)))
+                                 placement: .fitted(Commit.Fitted(replaced: "🫠🫠", before: .field, rules: [.trimmed])), run: Self.run("smile", endingAt: 7), marking: .none))
     }
 
     /// Where the run ends, a field showing blanks over it, as iTerm2 does before the words are
@@ -68,7 +68,7 @@ import Testing
         #expect(commit == Commit(text: " there", replacementRange: Self.atTheSelection,
                                  placement: .fitted(Commit.Fitted(replaced: "", before: .run(NSRange(location: 9, length: 6), blanks: 5),
                                                                   rules: [.trimmed, .spacedBefore])),
-                                 run: Self.run(" Hello there", endingAt: 21)))
+                                 run: Self.run(" Hello there", endingAt: 21), marking: .none))
     }
 
     /// A field that shows some of the run as written and the rest blank, as a terminal echoing it
@@ -145,7 +145,7 @@ import Testing
                                        against: Self.reading(before: "a big", after: " dog"), after: nil).get()
         #expect(commit == Commit(text: "small", replacementRange: NSRange(location: 2, length: 3),
                                  placement: .fitted(Commit.Fitted(replaced: "big", before: .field, rules: [.periodDropped])),
-                                 run: Self.run("small", endingAt: 7)))
+                                 run: Self.run("small", endingAt: 7), marking: .none))
     }
 
     /// A take-back that restores the selection its words went in over leaves the field as it was
@@ -155,7 +155,7 @@ import Testing
                                        against: Self.reading(before: "Good hello"), after: nil).get()
         #expect(commit == Commit(text: "morning", replacementRange: NSRange(location: 5, length: 5),
                                  placement: .fitted(Commit.Fitted(replaced: "hello", before: .field, rules: [])),
-                                 run: Self.run("morning", endingAt: 12)))
+                                 run: Self.run("morning", endingAt: 12), marking: .none))
     }
 
     /// Earlier dictation the take-back leaves stays where it landed, fitted to what now follows it,
@@ -202,5 +202,64 @@ import Testing
         #expect(Commit.Fitted(replaced: "", before: .fieldOverRun(NSRange(location: 0, length: 3)), rules: []).description
             == "fitted, unchanged; the text before it from the field, which reads other text over the input method's run, its 3 units at {0, 3}")
         #expect(Commit.Placement.unfitted(.noDocumentAccess).description == "unfitted, because it gives no document access")
+    }
+
+    private static let composition = Composition(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!)
+
+    /// A field showing marked text at `marked`, the text either side of it read.
+    private static func marked(_ marked: NSRange, before: String, after: String = "") -> FieldReading {
+        .readable(DocumentContext(place: .marked(marked), before: before, after: after))
+    }
+
+    /// The words committed, then the marking shown after them: one fit, cut where the marking begins.
+    @Test func aCommitAndItsMarkingAreFittedAsOne() throws {
+        let commit = try Commit.decide(InsertRequest(" hello", showing: " there.", into: .cursorInFront, in: Self.composition),
+                                       against: Self.reading(before: "Dear Sam."), after: nil).get()
+
+        #expect(commit.marking == .show(" there.", at: NSRange(location: 15, length: 7)))
+        #expect(commit.edits == [.insert(" Hello", replacementRange: Self.atTheSelection), .mark(" there.")])
+    }
+
+    /// Nothing to commit and nothing to show, over marked text, takes the marking away.
+    @Test func nothingToCommitOrShowOverMarkedTextTakesItAway() throws {
+        let commit = try Commit.decide(InsertRequest("", showing: "", into: .cursorInFront, in: Self.composition),
+                                       against: Self.marked(NSRange(location: 9, length: 6), before: "Dear Sam."), after: nil).get()
+
+        #expect(commit.edits == [.mark("")])
+    }
+
+    /// A take-back is proved against the text before the marking, before anything is taken away,
+    /// so one whose words are not there changes nothing.
+    @Test func aTakeBackIsProvedBeforeTheMarkingIsTakenAway() throws {
+        let reading = Self.marked(NSRange(location: 9, length: 6), before: "Say hello")
+        let ending = { (replacing: String) in InsertRequest("", into: .app("x"), replacing: replacing, restoring: "bye", ending: Self.composition) }
+
+        #expect(try Commit.decide(ending("hello"), against: reading, after: nil).get().edits
+            == [.mark(""), .insert("bye", replacementRange: NSRange(location: 4, length: 5))])
+        #expect(Commit.decide(ending("nope"), against: reading, after: nil) == .failure(.unfound(.differs)))
+    }
+
+    /// An ending that took back none of the press's words commits what its marking replaced over it,
+    /// as bem measured a commit replacing marked text.
+    @Test func endingACompositionThatLandedNothingCommitsWhatItReplaced() throws {
+        let commit = try Commit.decide(InsertRequest("", into: .app("x"), replacing: "", restoring: "Sam", ending: Self.composition),
+                                       against: Self.marked(NSRange(location: 5, length: 3), before: "Dear ", after: "."), after: nil).get()
+
+        #expect(commit.edits == [.insert("Sam", replacementRange: Self.atTheSelection)])
+    }
+
+    /// Naming no words, only marked text says where the press was: with none, the take-back is refused.
+    @Test func aTakeBackNamingNoWordsWhereNothingIsMarkedIsRefused() {
+        #expect(Commit.decide(InsertRequest("", into: .app("x"), replacing: "", restoring: "Sam", ending: Self.composition),
+                              against: Self.reading(before: "Dear "), after: nil) == .failure(.nothingMarked))
+    }
+
+    /// A marking asked of a field that cannot be read is shown nowhere: the words go in as heard.
+    @Test func aMarkingAskedOfAnUnreadableFieldIsShownNowhere() throws {
+        let commit = try Commit.decide(InsertRequest(" hello", showing: " there", into: .cursorInFront, in: Self.composition),
+                                       against: .unreadable(.noDocumentAccess), after: nil).get()
+
+        #expect(commit.marking == .unshown(.noDocumentAccess))
+        #expect(commit.edits == [.insert(" hello", replacementRange: Self.atTheSelection)])
     }
 }
