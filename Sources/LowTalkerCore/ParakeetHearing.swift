@@ -4,9 +4,10 @@
 /// earlier pass committed: each resumes the decode at the frontier the last one committed it
 /// to, and appends what it reads. That is the buffered streaming NVIDIA's NeMo does for
 /// transducers (speech_to_text_streaming_infer_rnnt.py), and it leaves a pass nothing to match
-/// against the words before it, so no word is heard twice. A pass commits its decode only up to
-/// a boundary short of the audio that has arrived (`ParakeetReader.boundary`); the rest of its
-/// decode is tentative, the next pass's to read again.
+/// against the words before it, so no word is heard twice. A pass commits its decode through the
+/// last token it emits before a boundary short of the audio that has arrived
+/// (`ParakeetReader.boundary`, `TDTDecoding.Frontier`); the rest of its decode is tentative, the
+/// next pass's to read again.
 ///
 /// A committed token is final, but its word is not while a later piece can still join it: the
 /// last committed word is open, and a word is confirmed once a committed word opens after it.
@@ -68,10 +69,10 @@ struct ParakeetHearing: PassBookkeeping {
         next.settled = point
         next.confirmed += words.filter { !$0.sounds(after: point) }.map(\.transcript)
         next.unconfirmed = words.filter { $0.sounds(after: point) }.map(\.transcript)
-        // The committed tokens are the ones before the frontier.
-        next.pending = spoken.filter { HeardWord.sounds(from: $0.first!.sample, to: $0.last!.sample, after: point) }
-            .flatMap { $0 }
-            .filter { $0.sample < frontier.frame * ParakeetWindow.frameSamples }
+        // Words are in time order, so the ones sounding from the point on are the last; of their
+        // tokens, the ones held are committed.
+        let unsettled = spoken.filter { HeardWord.sounds(from: $0.first!.sample, to: $0.last!.sample, after: point) }.joined().count
+        next.pending = Array(held.dropFirst(held.count + tentative.count - unsettled))
         return next
     }
 }

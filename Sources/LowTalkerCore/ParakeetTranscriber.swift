@@ -59,8 +59,8 @@ public struct ParakeetTranscriber: Transcriber {
 }
 
 /// One Parakeet pass: the speech from where confirmation reached, encoded window by window; the
-/// decode resumed at the frontier and committed up to the pass's boundary, then read on to the
-/// end; and the terms the spotter finds in the same audio.
+/// decode resumed at the frontier and committed through its last token before the pass's
+/// boundary, then read on to the end; and the terms the spotter finds in the same audio.
 struct ParakeetReader: Sendable {
     let network: any ParakeetNetwork
     let vocabulary: ParakeetVocabulary
