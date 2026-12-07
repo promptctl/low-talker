@@ -86,22 +86,33 @@ public final class InsertionPort: Sendable {
                 told(.turnedAway(pid: request.sender.pid, because: error, required: senders))
                 return Wire.answer(.refused(.senderIsNotThisInstallationsApp))
             }
-            switch request.id {
-            // The greeting is answered with the build: the sender has been admitted. An app from
-            // before builds of either end took each other's words compares it with its own.
-            // The input method keeps no copy of the app's state; it asks for each thing it
-            // needs. [LAW:single-enforcer]
-            case Wire.greeting:
-                return Wire.said(build)
-            // The asking carries nothing, so bytes beside it are no asking this build reads.
-            case Wire.textBefore:
-                return Wire.textBefore((request.payload ?? Data()).isEmpty ? textBefore() : .refused(.requestWasNotReadable))
-            // Bytes that are not a request are answered, never dropped: a sender that hears
-            // nothing waits out its timeout and learns nothing. [LAW:no-silent-failure]
-            default:
-                let asked = request.payload.flatMap(Wire.request(of:))
-                return Wire.answer(asked.map(answer) ?? .refused(.requestWasNotReadable))
-            }
+            return Self.respond(to: request.id, carrying: request.payload, build: build, textBefore: textBefore, answer: answer)
+        }
+    }
+
+    /// What the port answers an admitted sender's message `id` carrying `payload`, nil when the
+    /// message was not in this channel's shape. [LAW:effects-at-boundaries] Decided apart from the
+    /// port, so a test reaches every shape of message without being able to send it.
+    static func respond(
+        to id: mach_msg_id_t, carrying payload: Data?, build: Build?,
+        textBefore: () -> TextBefore, answer: (InsertRequest) -> InsertionAnswer
+    ) -> Data {
+        switch id {
+        // The greeting is answered with the build: the sender has been admitted. An app from
+        // before builds of either end took each other's words compares it with its own.
+        // The input method keeps no copy of the app's state; it asks for each thing it
+        // needs. [LAW:single-enforcer]
+        case Wire.greeting:
+            return Wire.said(build)
+        // The asking carries nothing, so bytes beside it, or a message not in this channel's
+        // shape, are no asking this build reads. [LAW:parse-dont-validate]
+        case Wire.textBefore:
+            return Wire.textBefore(payload == Data() ? textBefore() : .refused(.requestWasNotReadable))
+        // Bytes that are not a request are answered, never dropped: a sender that hears
+        // nothing waits out its timeout and learns nothing. [LAW:no-silent-failure]
+        default:
+            let asked = payload.flatMap(Wire.request(of:))
+            return Wire.answer(asked.map(answer) ?? .refused(.requestWasNotReadable))
         }
     }
 

@@ -69,8 +69,8 @@ public final class FakeInputMethod: Inserter, TextBeforeReader, Sendable {
     public func noTextBefore(_ reason: NoTextBefore?) { state.withLock { $0.noTextBefore = reason } }
 
     /// The document before its selection, as the input method reads a field it can read with its
-    /// caret where the fake keeps it, or the reason a test gave. `CommitContract` holds this to the
-    /// input method's own read.
+    /// caret where the fake keeps it; refused as an insert is refused; or the reason a test gave.
+    /// `CommitContract` holds this to the input method's own read.
     public func textBefore() -> Result<String, NoTextBefore> { read() }
 
     /// Answered at once: the fake never blocks, so an awaited read has no suspension in it, and a
@@ -81,9 +81,23 @@ public final class FakeInputMethod: Inserter, TextBeforeReader, Sendable {
         defer { moved() }
         return state.withLock { state in
             state.reads += 1
+            if let refused = state.refusal.flatMap(Self.read(failing:)) { return .failure(refused) }
             if let reason = state.noTextBefore { return .failure(reason) }
             let field = Array(state.field.utf16)
             return .success(String(decoding: field[..<(field.count - state.selected)], as: UTF16.self))
+        }
+    }
+
+    /// What an insert's `failure` is to a read: the same refusal, which the input method decides
+    /// from the cursor in front for both alike, or the same failure to reach it. Nil for words not
+    /// yet taken, which a commit answers and a read never does.
+    private static func read(failing failure: InsertFailure) -> NoTextBefore? {
+        switch failure {
+        case .refused(let refusal): .refused(refusal)
+        case .refusedForAnUnknownReason(let code): .refusedForAnUnknownReason(code)
+        case .unreachable(let unreachable): .unreachable(unreachable.wire)
+        case .answererUnreadable(let unreadable): .answererUnreadable(unreadable)
+        case .notYetTaken: nil
         }
     }
 
@@ -104,8 +118,8 @@ public final class FakeInputMethod: Inserter, TextBeforeReader, Sendable {
     public func selecting(_ count: Int) { state.withLock { $0.selected = $0.field.suffix(count).utf16.count } }
     /// The app the next inserts say they reached, by bundle identifier.
     public func reaching(_ app: String) { state.withLock { $0.into = app } }
-    /// Every insert from now on, a take-back among them, is refused with `refusal`, or none is when
-    /// it is nil.
+    /// Every insert from now on, a take-back among them, is refused with `refusal`, and every read
+    /// as an insert there would be, or none is when it is nil.
     public func refusing(_ refusal: InsertFailure?) { state.withLock { $0.refusal = refusal } }
     /// Every insert from now on waits until `letGo`, the way a real one waits for the app to
     /// answer - held at a gate rather than for a duration. [LAW:no-ambient-temporal-coupling]

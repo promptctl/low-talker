@@ -31,31 +31,34 @@ public extension Inserter {
         try insert(InsertRequest(text, into: destination))
     }
 
-    /// The same round trip asked for from inside a task, which is where the app asks from.
-    ///
-    /// The blocking call goes onto a thread of its own and the caller suspends, so nothing
-    /// holds a cooperative thread or the main one for the length of the timeout - which is
-    /// the obligation stated above, kept here once rather than by every caller that has to
-    /// remember it. [LAW:single-enforcer]
+    /// The same round trip asked for from inside a task, which is where the app asks from,
+    /// through `blocking`, so the obligation stated above is kept once rather than by every
+    /// caller that has to remember it.
     ///
     /// The `insert` inside is the blocking one: that closure is not async, so the overload
     /// it names is the protocol's own. An async caller writing `try await insert(request)` gets
     /// this; there is no spelling of the call that is both awaited and blocking.
     /// [LAW:no-ambient-temporal-coupling]
-    ///
-    /// **Not cancellable**, deliberately. A round trip already on the wire is a commit that
-    /// may already have happened, so resuming a cancelled caller early would tell it the
-    /// words did not land when they may have - the one conflation this module exists to
-    /// prevent. What bounds the wait is the timeout, which is also the bound the answer
-    /// names. [LAW:no-silent-failure]
     func insert(_ request: InsertRequest) async throws(InsertFailure) -> Inserted {
-        try await withCheckedContinuation { continuation in
-            Thread { continuation.resume(returning: Result { () throws(InsertFailure) in try insert(request) }) }.start()
-        }.get()
+        try await blocking { Result { () throws(InsertFailure) in try insert(request) } }.get()
     }
 
     func insert(_ text: String, into destination: Destination) async throws(InsertFailure) -> Inserted {
         try await insert(InsertRequest(text, into: destination))
+    }
+}
+
+/// `call`, which blocks, on a thread of its own while the caller suspends, so nothing holds a
+/// cooperative thread or the main one for as long as it blocks. [LAW:single-enforcer] The one way
+/// a round trip on the insert port is awaited, an insert's or a read's.
+///
+/// **Not cancellable**, deliberately. A round trip already on the wire is a commit that may
+/// already have happened, so resuming a cancelled caller early would tell it the words did not
+/// land when they may have - the one conflation this module exists to prevent. What bounds the
+/// wait is the call's own timeout, which is also the bound its answer names. [LAW:no-silent-failure]
+func blocking<T: Sendable>(_ call: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        Thread { continuation.resume(returning: call()) }.start()
     }
 }
 
@@ -179,9 +182,10 @@ public struct InputMethodInserter: Inserter, TextBeforeReader {
         }
     }
 
-    /// What an answer this build could not read says: a refusal for a reason only another
-    /// build names, which commits nothing, or no answer at all. [LAW:single-enforcer] The one
-    /// reading of unread bytes, for the greeting and the words alike.
+    /// What an answer this build could not read says of an insert: a refusal for a reason only
+    /// another build names, which commits nothing, or no answer at all. [LAW:single-enforcer]
+    /// Which of the two is `Wire.refusalReason(of:)`'s to say, for the greeting, the words and a
+    /// read alike.
     private func unread(_ data: Data, at step: Unreachable.Step) -> InsertFailure {
         Wire.refusalReason(of: data).map(InsertFailure.refusedForAnUnknownReason)
             ?? .unreachable(Unreachable(.notReadable(port: portName, bytes: data.count), at: step))

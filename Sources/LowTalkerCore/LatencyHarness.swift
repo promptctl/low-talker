@@ -167,7 +167,7 @@ public enum LatencyHarness {
         // What the served engine makes of the upload with nothing else asking, which every
         // upload heard during a hold must match. Heard last, so the first hold after the load
         // still finds the engine as the first press after launch does.
-        let servedReading = servings.contains(.served) ? try await engine.served.transcribe(Serving.upload(of: fixtures), expecting: .empty, following: "").transcript.text : ""
+        let servedReading = servings.contains(.served) ? try await engine.served.transcribe(Serving.upload(of: fixtures), expecting: .empty).transcript.text : ""
         return LatencyReport(load: load, fixtures: rows.map { $0.result($0.uploads.count { $0 != servedReading }) })
     }
 
@@ -192,7 +192,7 @@ public enum LatencyHarness {
             for request in requests {
                 served.addTask {
                     let text = try await Self.feed(request.clip.chunks(of: request.arrival.chunk(of: request.clip)), from: start.advanced(by: .seconds(request.at)), arriving: request.arrival, clock: clock) { audio in
-                        try await engine.served.transcribe(audio, expecting: .empty, following: "") { _ in }.transcript
+                        try await engine.served.transcribe(audio, expecting: .empty) { _ in }.transcript
                     }.text
                     return request.arrival == .batch ? text : nil
                 }
@@ -207,7 +207,7 @@ public enum LatencyHarness {
                 defer { hold.release() }
                 let firstText = Mutex<HostTime?>(nil)
                 let (audio, feed) = AsyncStream<AudioClip>.makeStream()
-                async let transcription = engine.dictation.transcribe(audio, expecting: vocabulary, following: "") { partial in
+                async let transcription = engine.dictation.transcribe(audio, expecting: vocabulary) { partial in
                     // A pass over leading quiet reads nothing; the text shown is the first
                     // partial with words in it.
                     let shown: HostTime? = partial.text.isEmpty ? nil : clock.now

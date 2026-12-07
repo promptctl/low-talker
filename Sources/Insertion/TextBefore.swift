@@ -5,20 +5,23 @@ import Identity
 
 /// What the input method answers when asked for the text before the cursor: the text a dictation
 /// there would be fitted after, why the field cannot be read, or the refusal an insert there would
-/// get. The text is the person's words, so nothing says it: `description` counts it.
+/// get. The text is the person's words, so nothing says it: `description` counts it, in the UTF-16
+/// units the input method's every reading of a field is counted in.
 ///
 /// [LAW:types-are-the-program] Three answers and no fourth. An input method from before this was
 /// asked reads the question as no request and refuses it `requestWasNotReadable`, in the shape a
 /// refusal here crosses in, so the app reads that as a refusal by name (`Wire.textBefore(of:)`).
-public enum TextBefore: Codable, Equatable, Sendable, CustomStringConvertible {
+public enum TextBefore: Codable, Equatable, Sendable, CustomStringConvertible, PortAnswer {
     case read(String)
     /// The input method's reason, in counts and ranges.
     case unreadable(String)
     case refused(Refusal)
 
+    public static let request = "read"
+
     public var description: String {
         switch self {
-        case .read(let text): "read \(counted(text.count, "character", "characters"))"
+        case .read(let text): "read \(counted(text.utf16.count, "unit", "units"))"
         case .unreadable(let reason): "the field cannot be read: \(reason)"
         case .refused(let refusal): "refused \(refusal.rawValue)"
         }
@@ -65,13 +68,10 @@ public protocol TextBeforeReader: Sendable {
 }
 
 public extension TextBeforeReader {
-    /// The blocking call on a thread of its own, so nothing holds a cooperative thread or the main
-    /// one for the length of the bound. [LAW:single-enforcer] Kept here once, as `Inserter`'s
-    /// awaited overload is; a reader that never blocks answers at once instead.
+    /// The blocking call through `blocking`, as `Inserter`'s awaited overload is; a reader that
+    /// never blocks answers at once instead.
     func textBefore() async -> Result<String, NoTextBefore> {
-        await withCheckedContinuation { continuation in
-            Thread { continuation.resume(returning: textBefore()) }.start()
-        }
+        await blocking { textBefore() }
     }
 }
 

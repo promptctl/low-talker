@@ -43,29 +43,35 @@ public struct ParakeetTranscriber: Transcriber {
         return served
     }
 
-    /// Hears the utterance in passes as its audio arrives, as WhisperKit's engine does: each
-    /// pass decodes from a few confirmed words back to the audio so far, and words two passes
-    /// agree on are confirmed. Parakeet takes no prompt: the vocabulary's terms are spelled in
-    /// the spotter's pieces once, before audio is taken in, by the rule a config is checked
-    /// with, and every pass searches its audio for them. So it is told none of the text the
-    /// utterance follows.
-    public func transcribe(
-        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
-        expecting vocabulary: Vocabulary,
-        following: String,
-        partial: @escaping @Sendable (Partial) -> Void
-    ) async throws(TranscriptionFailure) -> Transcription {
+    /// Parakeet takes no prompt: the vocabulary's terms are spelled in the spotter's pieces, by
+    /// the rule a config is checked with, and every pass searches its audio for them. So it is
+    /// told none of the text the utterance follows.
+    public func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted {
         // Spelling reads nothing on the compute units, so it takes no turn.
         let terms: [SpelledTerm]
         do throws(VocabularyError) { terms = try reader.tokenizer.terms(vocabulary) } catch { throw .vocabulary(error) }
-        let reader = reader
-        return try await Hearing.transcribe(audio, margin: ParakeetReader.margin, context: ParakeetReader.context, pass: { pass async throws(TranscriptionFailure) in
-            try await turns.decode(as: caller) { () throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
-        }, partial: partial)
+        return Spelled(terms: terms, reader: reader, turns: turns, caller: caller)
     }
 
-    /// Parakeet takes no prompt.
-    public func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 0 }
+    /// Parakeet with a vocabulary spelled, every pass searching its audio for the terms.
+    struct Spelled: Prompted {
+        let terms: [SpelledTerm]
+        let reader: ParakeetReader
+        let turns: EngineTurns
+        let caller: EngineTurns.Caller
+
+        var followed: Int { 0 }
+
+        /// Hears the utterance in passes as its audio arrives, as WhisperKit's engine does: each
+        /// pass decodes from a few confirmed words back to the audio so far, and words two passes
+        /// agree on are confirmed.
+        func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+            let (terms, reader, turns, caller) = (terms, reader, turns, caller)
+            return try await Hearing.transcribe(audio, margin: ParakeetReader.margin, context: ParakeetReader.context, pass: { pass async throws(TranscriptionFailure) in
+                try await turns.decode(as: caller) { () throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
+            }, partial: partial)
+        }
+    }
 }
 
 /// One Parakeet pass: the audio from just before the cut to the pass's end, encoded window by

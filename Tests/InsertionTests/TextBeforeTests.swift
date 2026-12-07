@@ -18,9 +18,16 @@ import Testing
         #expect(Wire.textBefore(of: Wire.answer(.refused(.requestWasNotReadable))) == .refused(.requestWasNotReadable))
     }
 
-    /// The text is the person's words: an answer is said by its count.
+    /// The text is the person's words: an answer is said by its count, in the UTF-16 units the
+    /// input method counts every reading of a field in.
     @Test func anAnswerIsSaidWithoutItsText() {
-        #expect("\(TextBefore.read("Thanks for the notes"))" == "read 20 characters")
+        #expect("\(TextBefore.read("Thanks for the notes 🫠"))" == "read 23 units")
+    }
+
+    /// A message not in the channel's shape is no asking, so no field is read for it.
+    @Test func anAskingNotInTheChannelsShapeIsRefusedUnread() {
+        let said = InsertionPort.respond(to: Wire.textBefore, carrying: nil, build: aBuild, textBefore: unasked) { _ in .refused(.noTextFieldHasFocus) }
+        #expect(Wire.textBefore(of: said) == .refused(.requestWasNotReadable))
     }
 
     @Test func theAppReadsWhatThePortAnswers() async throws {
@@ -41,7 +48,7 @@ import Testing
         let name = aPortNobodyElseUses()
         let told = Told()
         let required = PeerIdentity.signed(identifier: "ai.promptctl.low-talker.test.app", certificate: "00")
-        let port = try InsertionPort(portName: name, senders: required, build: aBuild, queue: DispatchQueue(label: name), told: told.record, textBefore: unasked) { _ in
+        let port = try hostInsertion(name: name, senders: required, queue: DispatchQueue(label: name), told: told.record) { _ in
             .refused(.noTextFieldHasFocus)
         }
         #expect(await (try inserter(name)).textBefore() == .failure(.refused(.senderIsNotThisInstallationsApp)))

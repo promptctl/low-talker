@@ -36,60 +36,59 @@ public struct WhisperKitTranscriber: Transcriber {
         return served
     }
 
-    /// Hears the utterance in passes as its audio arrives. Whisper decodes a whole
-    /// window at a time, so streaming is re-reading: each pass decodes from a few
-    /// confirmed words back to the audio so far, and words two passes agree on are
-    /// confirmed, read again only as a later pass's prefix, which may re-punctuate
-    /// the last of them. A pass runs whenever the engine is free and speech has
-    /// arrived since the last one, so the partials are as fresh as the engine
-    /// allows; the pass that covers the last of the speech is the last pass,
-    /// whether the key is still down when it starts or has already come up.
-    public func transcribe(
-        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
-        expecting vocabulary: Vocabulary,
-        following: String,
-        partial: @escaping @Sendable (Partial) -> Void
-    ) async throws(TranscriptionFailure) -> Transcription {
+    public func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted {
         let pipeline = pipeline
-        return try await Self.hear(audio, expecting: vocabulary, following: following, prompts: pipeline.prompts, turns: turns, caller: caller, decode: { pass, told async throws(TranscriptionFailure) in
+        return try await Self.prompted(expecting: vocabulary, following: following, prompts: pipeline.prompts, turns: turns, caller: caller) { pass, told async throws(TranscriptionFailure) in
             try await pipeline.hear(pass.samples, arrived: pass.arrived, from: pass.cut, saying: pass.saying, told: told)
-        }, partial: partial)
+        }
     }
 
-    public func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int {
-        Self.followed(following, expecting: vocabulary, prompts: pipeline.prompts)
-    }
-
-    /// Whisper's hearing over any decode of a pass: the prompt made once of `vocabulary` and
-    /// `following`, the vocabulary refused, if it must be, before any audio is taken in, so a hold
-    /// never gets as far as the gate with a prompt the engine cannot carry, and every pass told it.
+    /// Whisper told its prompt over any decode of a pass: the prompt made of `vocabulary` and
+    /// `following` on a turn of the engine, the vocabulary refused there, if it must be, so a hold
+    /// never gets as far as the gate with a prompt the engine cannot carry.
     ///
     /// [LAW:effects-at-boundaries] The step from what a press is told to what each pass is handed,
     /// apart from the model, so a test drives it with a decode of its own and no weights.
-    /// [LAW:composability] The passes are Hearing's to run; this engine is one decode of what a
-    /// pass asks for, and its floor and prefix length are the facts it hands over.
-    static func hear(
-        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
+    static func prompted(
         expecting vocabulary: Vocabulary,
         following: String,
         prompts: PromptEncoder,
         turns: EngineTurns,
         caller: EngineTurns.Caller,
-        decode: @escaping @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word],
-        partial: @escaping @Sendable (Partial) -> Void
-    ) async throws(TranscriptionFailure) -> Transcription {
+        decode: @escaping @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word]
+    ) async throws(TranscriptionFailure) -> Told {
         let prompt = try await turns.decode(as: caller) { () throws(TranscriptionFailure) in
             do throws(VocabularyError) { return try prompts.prompt(for: vocabulary, following: following) } catch { throw .vocabulary(error) }
         }
-        return try await Hearing.transcribe(audio, margin: Pipeline.margin, context: Pipeline.contextWords, pass: { pass async throws(TranscriptionFailure) in
-            try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await decode(pass, prompt.tokens) }
-        }, partial: partial)
+        return Told(prompt: prompt, turns: turns, caller: caller, decode: decode)
     }
 
-    /// How much of `following` `hear` tells every pass, by the one rule it cuts the text by. A
-    /// refused vocabulary hears nothing, so it is told nothing.
-    static func followed(_ following: String, expecting vocabulary: Vocabulary, prompts: PromptEncoder) -> Int {
-        do throws(VocabularyError) { return try prompts.prompt(for: vocabulary, following: following).followed } catch { return 0 }
+    /// Whisper told its prompt, every pass of the utterance handed its tokens.
+    struct Told: Prompted {
+        let prompt: Prompt
+        let turns: EngineTurns
+        let caller: EngineTurns.Caller
+        let decode: @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word]
+
+        var followed: Int { prompt.followed }
+
+        /// Hears the utterance in passes as its audio arrives. Whisper decodes a whole
+        /// window at a time, so streaming is re-reading: each pass decodes from a few
+        /// confirmed words back to the audio so far, and words two passes agree on are
+        /// confirmed, read again only as a later pass's prefix, which may re-punctuate
+        /// the last of them. A pass runs whenever the engine is free and speech has
+        /// arrived since the last one, so the partials are as fresh as the engine
+        /// allows; the pass that covers the last of the speech is the last pass,
+        /// whether the key is still down when it starts or has already come up.
+        ///
+        /// [LAW:composability] The passes are Hearing's to run; this engine is one decode of what a
+        /// pass asks for, and its floor and prefix length are the facts it hands over.
+        func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+            let (prompt, turns, caller, decode) = (prompt, turns, caller, decode)
+            return try await Hearing.transcribe(audio, margin: Pipeline.margin, context: Pipeline.contextWords, pass: { pass async throws(TranscriptionFailure) in
+                try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await decode(pass, prompt.tokens) }
+            }, partial: partial)
+        }
     }
 
     /// The loaded WhisperKit pipeline. `@unchecked Sendable` because WhisperKit is a

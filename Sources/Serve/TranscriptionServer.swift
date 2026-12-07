@@ -487,7 +487,7 @@ private struct Answering: Sendable {
         let unread = Mutex<Partial.Unread?>(nil)
         defer { (event.unreadPasses, event.latestUnreadPass) = unread.withLock { ($0?.passes ?? 0, $0?.latest.account.facts) } }
         do {
-            heard = try await Heard { try await transcriber.transcribe(clip, expecting: request.vocabulary, following: "") { partial in unread.withLock { $0 = partial.unread } } }
+            heard = try await Heard { try await transcriber.transcribe(clip, expecting: request.vocabulary) { partial in unread.withLock { $0 = partial.unread } } }
         } catch TranscriptionFailure.vocabulary(let refusal) {
             throw APIError.promptRefused("\(refusal)")
         } catch {

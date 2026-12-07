@@ -31,7 +31,7 @@ import Testing
     func theFakeAndTheInputMethodCommitTheSame(before: String, request: InsertRequest) throws {
         let client = FakeTextInputClient(in: Self.into, holding: before)
         let cursor = try client.cursor()
-        let turn = Turn()
+        let turn = Turn<InsertionAnswer>()
         _ = Committer.place(request, turn: turn, inFront: { InFront.seen(.success(cursor), in: Self.into) })
         let waited = turn.wait(.zero)
         guard case .answered(let answer, _) = waited else { Issue.record("\(waited)"); return }

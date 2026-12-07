@@ -14,7 +14,9 @@ import Uptime
 /// executor itself decides only whether there is anything to insert and where it goes.
 @MainActor
 public struct Executor {
-    private let inserter: any Inserter
+    /// [LAW:one-source-of-truth] The one input method words go to and the text they land after is
+    /// read from.
+    private let inserter: any Inserter & TextBeforeReader
     private let log: Logger
     /// What an insert's acknowledgement is timed on, and the press that made it: the clock the
     /// key events it is timed from are stamped on, which is why it has no default.
@@ -23,10 +25,16 @@ public struct Executor {
     /// Words that do not reach the cursor are a failure and are thrown as one: the input
     /// method's refusal or the channel's, by name. Nothing puts them anywhere else.
     /// [LAW:no-silent-failure]
-    public init(insertingThrough inserter: any Inserter, clock: HostClock, log: Logger = Executor.log) {
+    public init(insertingThrough inserter: any Inserter & TextBeforeReader, clock: HostClock, log: Logger = Executor.log) {
         self.inserter = inserter
         self.clock = clock
         self.log = log
+    }
+
+    /// The text the next words would land after, as the input method they go to reads it, or why
+    /// there is none.
+    public func textBefore() async -> Result<String, NoTextBefore> {
+        await inserter.textBefore()
     }
 
     nonisolated public static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "lowtalker", category: "insert")

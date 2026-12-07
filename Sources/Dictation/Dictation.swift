@@ -111,8 +111,9 @@ public final class Dictation {
             public let duringPress: DuringPress
             public let unread: Partial.Unread?
             public let capture: CapturedAudio.Reading
-            /// How much of the field's text before the cursor the engine was told, nil when the
-            /// field was never read: no engine was there to hear the press.
+            /// What the press's words land after and how much of it the engine was told: nil when
+            /// the engine was told none of it and no read of the field says why, since the press had
+            /// no engine, its engine heard nothing of it, or it ended before the read.
             public let following: Following?
             /// How many characters of the field's own its inserts took the place of, however it
             /// ended, a cancel that put them back included: what `stillReplaced` is read from.
@@ -145,23 +146,36 @@ public final class Dictation {
             let microphone = "microphone: \(self.microphone)"
             return opened.map { opened in
                 let unread = opened.unread.map { "\(counted($0.passes, "pass", "passes")) the engine failed to read, the latest as \($0.latest.account.facts)" } ?? "0 passes the engine failed to read"
-                return "\(opened.duringPress), \(unread), \(opened.following.map(\.description) ?? "the field was not read"); \(microphone)"
+                return "\(opened.duringPress), \(unread), \(opened.following.map(\.description) ?? "followed nothing before its words"); \(microphone)"
             } ?? microphone
         }
     }
 
-    /// How much of the text before the cursor a press's engine was told, in counts, never the
-    /// text: it is the person's words.
-    public enum Following: Sendable, Equatable, CustomStringConvertible {
-        /// The engine was told `followed` characters of the `of` before the cursor.
-        case told(followed: Int, of: Int)
-        /// No text was read, and why: the press was heard as if the field were empty.
-        case unread(NoTextBefore)
+    /// What a press's words land after and how much of it its engine was told, in counts, never
+    /// the text: it is the person's words.
+    public struct Following: Sendable, Equatable, CustomStringConvertible {
+        /// What the words land after, in characters: the field's text before the cursor and the
+        /// held words the press's first insert carries ahead of its own. Or why the field gave no
+        /// text, and then the press follows nothing, held words included, as one was heard before
+        /// the field was read.
+        public enum Before: Sendable, Equatable {
+            case read(field: Int, held: Int)
+            case unread(NoTextBefore)
+        }
+
+        public let before: Before
+        /// The characters of it the engine told every pass, from the first word told to the end.
+        public let followed: Int
+        /// From key-down to the field's answer: the press's turn on the loop's queue, then the read.
+        public let after: Duration
 
         public var description: String {
-            switch self {
-            case let .told(followed, before): "followed \(followed) of the \(counted(before, "character", "characters")) before the cursor"
-            case .unread(let why): "followed nothing before the cursor, because \(why)"
+            let answered = "the field answering \(Int(after / .milliseconds(1))) ms after key-down"
+            return switch before {
+            case let .read(field, held):
+                "followed \(followed) of the \(counted(field + held, "character", "characters")) before its words"
+                    + (held == 0 ? "" : ", \(held) of them held") + ", \(answered)"
+            case .unread(let why): "followed nothing before its words, because \(why), \(answered)"
             }
         }
     }
@@ -236,7 +250,8 @@ public final class Dictation {
             var words = 0
             var provenance = Provenance()
             var reported = false
-            /// How much of the field's text the engine was told, set once by the decode.
+            /// What the press's words land after and how much of it the engine was told, set once
+            /// by the decode as the engine is told it.
             var following: Following?
         }
 
@@ -288,10 +303,13 @@ public final class Dictation {
         private let read: AsyncStream<Void>.Continuation
         /// A wake for each pass, for whoever shows what the press has read; ends with `wakes`.
         let reads: AsyncStream<Void>
-        private let began: AsyncStream<Void>.Continuation
-        /// Ends once the press's turn on the loop's queue has begun, which is once every earlier
-        /// press's words are placed: where the field is read for the text this press follows.
-        let turn: AsyncStream<Void>
+        /// The press's turn on the loop's queue: waited for by its decode, begun by its commit.
+        private enum Turn {
+            case waiting([CheckedContinuation<Void, Never>])
+            case begun
+        }
+
+        private let turn = Mutex(Turn.waiting([]))
 
         init(since keyDown: HostTime, on clock: HostClock) {
             self.keyDown = keyDown
@@ -299,12 +317,37 @@ public final class Dictation {
             state = Mutex(State())
             (wakes, wake) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
             (reads, read) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
-            (turn, began) = AsyncStream.makeStream()
         }
 
-        /// The press's turn on the loop's queue has begun.
+        /// The press's turn on the loop's queue has begun, which is once every earlier press's
+        /// words are placed: where the field is read for the text this press follows.
         func inTurn() {
-            began.finish()
+            let waiting = turn.withLock { turn -> [CheckedContinuation<Void, Never>] in
+                defer { turn = .begun }
+                guard case .waiting(let waiting) = turn else { return [] }
+                return waiting
+            }
+            for waiter in waiting { waiter.resume() }
+        }
+
+        /// Returns once the press's turn has begun, and at no other moment.
+        /// [LAW:no-ambient-temporal-coupling] Cancelling the caller does not end the wait: the
+        /// commit that begins the turn is queued before the decode that waits for it is made, and
+        /// every operation queued runs, so the turn always comes.
+        func turnBegun() async {
+            await withCheckedContinuation { waiter in
+                let begun = turn.withLock { turn in
+                    guard case .waiting(let waiting) = turn else { return true }
+                    turn = .waiting(waiting + [waiter])
+                    return false
+                }
+                if begun { waiter.resume() }
+            }
+        }
+
+        /// How long after key-down it is now.
+        var sinceKeyDown: Duration {
+            clock.now - keyDown
         }
 
         /// Everything the latest pass read, confirmed then tentative.
@@ -329,7 +372,8 @@ public final class Dictation {
             state.withLock { $0.missing = missing }
         }
 
-        /// How much of the field's text the decode told the engine: nil until it read the field.
+        /// What the press's words land after and how much of it the engine was told: nil until the
+        /// engine is told it.
         var following: Following? {
             state.withLock { $0.following }
         }
@@ -616,7 +660,6 @@ public final class Dictation {
     private let engine: @MainActor () throws(EngineUnavailable) -> Engine
     private let turns: EngineTurns
     private let executor: Executor
-    private let field: any TextBeforeReader
     /// [LAW:one-source-of-truth] The press is timed on the clock its inserts are acknowledged on,
     /// so no figure of a press subtracts a moment of one clock from a moment of another.
     var clock: HostClock { executor.clock }
@@ -653,14 +696,12 @@ public final class Dictation {
     /// activity each time it changes: a press beginning or ending, a pass reading the open
     /// press, an outcome reported. `sessions` is the loop's turn, shared with `recovery`, which
     /// keeps the speech of a press whose engine failed under it and hands the words it is read
-    /// into to `hold` in that turn. `field` is read for the text before the cursor as each press's
-    /// decode takes the engine, and the press is heard following it.
+    /// into to `hold` in that turn.
     public init(
         capture: AudioCapture,
         engine: @escaping @MainActor () throws(EngineUnavailable) -> Engine,
         turns: EngineTurns,
         executor: Executor,
-        field: any TextBeforeReader,
         hold: Hold,
         sessions: SerialQueue,
         recovery: Recovery,
@@ -671,7 +712,6 @@ public final class Dictation {
         self.engine = engine
         self.turns = turns
         self.executor = executor
-        self.field = field
         self.hold = hold
         self.sessions = sessions
         self.recovery = recovery
@@ -970,14 +1010,15 @@ public final class Dictation {
     /// The press is heard following the text its words will land after: the field's before the
     /// cursor, then the held words its first insert carries ahead of its own. The field is read
     /// once the engine is there and the press's turn on the loop's queue has begun, so every
-    /// earlier press's words are in it, and no insert of this loop is on its way to the input
-    /// method as it answers. A field with no text to follow is heard as an empty one, and the
-    /// press's record says why; it says how much of the text the engine was told however the
-    /// decode ends. [LAW:no-ambient-temporal-coupling] [LAW:dataflow-not-control-flow]
+    /// earlier press's words are in it, and no insert the app asked for is on its way to the input
+    /// method as it answers. The held words go in as heard, since fitting moves only where they
+    /// begin and Whisper carries on from where they end. A field with no text to follow is
+    /// heard as an empty one, and the press's record says why.
+    /// [LAW:no-ambient-temporal-coupling]
     private func decode(_ audio: AsyncStream<AudioClip>, on hearing: @escaping Engine, expecting vocabulary: Vocabulary, into streaming: Streaming, releasing hold: EngineHold) -> Task<Decoded, Never> {
         let before = latestDecode
         let clock = clock
-        let field = field
+        let executor = executor
         let holding = self.hold
         let decode = Task {
             _ = await before?.value
@@ -990,16 +1031,21 @@ public final class Dictation {
                 let unheard = PressUnheard(cause: error, speech: UnheardSpeech(said: .now, vocabulary: vocabulary.terms.map(\.text), samples: samples))
                 return Decoded(transcription: .failure(Failed(unheard)), at: clock.now, displaced: displaced)
             }
-            for await _ in streaming.turn {}
-            let following = await field.textBefore().map { $0 + (holding.held?.offered?.words.text ?? "") }
-            let told: Following = switch following {
-            case .success(let text): .told(followed: engine.followed(text, expecting: vocabulary), of: text.count)
-            case .failure(let why): .unread(why)
+            await streaming.turnBegun()
+            let field = await executor.textBefore()
+            let after = streaming.sinceKeyDown
+            let held = holding.held?.words.text ?? ""
+            // [LAW:dataflow-not-control-flow] One reading of the field makes both the text the
+            // engine follows and what the record says of it.
+            let (following, landing): (String, Following.Before) = switch field {
+            case .success(let field): (field + held, .read(field: field.count, held: held.count))
+            case .failure(let why): ("", .unread(why))
             }
-            streaming.followed(told)
             let transcription = await Result { () async throws(Failed) in
                 do throws(TranscriptionFailure) {
-                    return try await engine.transcribe(audio, expecting: vocabulary, following: (try? following.get()) ?? "") { streaming.heard($0) }
+                    let prompted = try await engine.prompted(expecting: vocabulary, following: following)
+                    streaming.followed(Following(before: landing, followed: prompted.followed, after: after))
+                    return try await prompted.transcribe(audio) { streaming.heard($0) }
                 } catch { throw Failed(error) }
             }
             streaming.decoded()

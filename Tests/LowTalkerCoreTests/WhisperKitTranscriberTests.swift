@@ -124,17 +124,6 @@ import WhisperKit
         #expect(Vocabulary.empty.whisperPrompt == "")
     }
 
-    /// A second of tone, loud enough to be heard, a microphone buffer at a time.
-    static func speech() -> AsyncStream<AudioClip> {
-        AsyncStream { feed in
-            AudioClip(samples: (0..<16_000).map { Float(sin(2 * Double.pi * 440 * Double($0) / AudioClip.sampleRate)) }).chunks(of: 0.1).forEach { feed.yield($0) }
-            feed.finish()
-        }
-    }
-
-    /// One token per word, its id the word's length, so a test reads a prompt by eye.
-    static let lengths = PromptEncoder(limit: 1000) { text in text.split(separator: " ").map(\.count) }
-
     /// Every pass of Whisper's hearing is told the vocabulary, then the last words of the text the
     /// press follows, and the engine says it follows what it told. Driven with a decode of the
     /// test's own, so no weights are needed.
@@ -142,30 +131,29 @@ import WhisperKit
         let vocabulary = Vocabulary([try Vocabulary.Term("Kubernetes")])
         let following = "Thanks for the notes, and"
         let told = Mutex<[[Int]]>([])
-        _ = try? await WhisperKitTranscriber.hear(Self.speech(), expecting: vocabulary, following: following, prompts: Self.lengths, turns: EngineTurns(), caller: .dictation,
-                                                  decode: { _, prompt in told.withLock { $0.append(prompt) }; return [] }, partial: { _ in })
+        let prompted = try await WhisperKitTranscriber.prompted(expecting: vocabulary, following: following, prompts: .countingWords(), turns: EngineTurns(), caller: .dictation) { _, prompt in
+            told.withLock { $0.append(prompt) }
+            return []
+        }
+        _ = try? await prompted.transcribe(AudioClip.tone(16_000).streamed, partial: { _ in })
         let passes = told.withLock { $0 }
         #expect(!passes.isEmpty)
-        // " Kubernetes", then " Thanks for the notes, and", a token a word.
-        #expect(passes.allSatisfy { $0 == [10, 6, 3, 3, 6, 3] })
-        #expect(WhisperKitTranscriber.followed(following, expecting: vocabulary, prompts: Self.lengths) == following.count)
+        #expect(passes.allSatisfy { $0 == "Kubernetes Thanks for the notes, and".split(separator: " ").map(PromptEncoder.token) })
+        #expect(prompted.followed == following.count)
     }
 
-    /// A vocabulary the engine cannot carry is refused before any pass, so it is told none of the
-    /// text it would have followed.
+    /// A vocabulary the engine cannot carry is refused before it is told anything, so no pass runs.
     @Test func aRefusedVocabularyIsToldNothing() async throws {
-        let prompts = PromptEncoder(limit: 1) { text in text.split(separator: " ").map(\.count) }
         let vocabulary = Vocabulary([try Vocabulary.Term("Brynleigh"), try Vocabulary.Term("Fryslie")])
-        let passes = Mutex(0)
-        let heard = await Result { () async throws(TranscriptionFailure) in
-            try await WhisperKitTranscriber.hear(Self.speech(), expecting: vocabulary, following: "Thanks", prompts: prompts, turns: EngineTurns(), caller: .dictation,
-                                                 decode: { _, _ in passes.withLock { $0 += 1 }; return [] }, partial: { _ in })
+        let prompted = await Result { () async throws(TranscriptionFailure) in
+            try await WhisperKitTranscriber.prompted(expecting: vocabulary, following: "Thanks", prompts: .countingWords(limit: 1), turns: EngineTurns(), caller: .dictation) { _, _ in
+                Issue.record("a pass ran under a refused vocabulary")
+                return []
+            }
         }
-        guard case .failure(.vocabulary(.tooLong(tokens: 2, limit: 1))) = heard else {
-            Issue.record("the refused vocabulary was heard as \(heard)")
+        guard case .failure(.vocabulary(.tooLong(tokens: 2, limit: 1))) = prompted else {
+            Issue.record("the refused vocabulary was told as \(prompted)")
             return
         }
-        #expect(passes.withLock { $0 } == 0)
-        #expect(WhisperKitTranscriber.followed("Thanks", expecting: vocabulary, prompts: prompts) == 0)
     }
 }

@@ -16,11 +16,9 @@ public struct PromptEncoder: Sendable {
     private let limit: Int
     private let tokens: @Sendable (String) -> [Int]
 
-    /// The most tokens of the text followed that a prompt carries. Every prompt token costs a
-    /// decoder step on every pass, about 11 ms each on the turbo model, and a dozen words is
-    /// the clause before the cursor: measured on low-voice-edit-1jf.41d (cmt-5ec0bc3c), Whisper
-    /// continued the field's sentence, spelling and names from 4 to 24 tokens of it, and the
-    /// full limit would add 1.2 s to every pass.
+    /// The most tokens of the text followed that a prompt carries: the clause before the cursor,
+    /// which is what Whisper carries on, kept short because every prompt token is a decoder step
+    /// on every pass. The measurement is docs/engineering.md's.
     static let followedTokens = 16
 
     /// An encoder over any tokenization, keeping at most `limit` tokens; a test hands it one
@@ -46,16 +44,16 @@ public struct PromptEncoder: Sendable {
     ///
     /// The text followed is spoken as a segment's text is, each word after one space, and cut at
     /// a word, so the prompt never opens on part of one. Whisper's tokenizer splits at the space
-    /// before every word, so the two parts encode apart exactly as they would together, and
-    /// fewer words never take more tokens: the cut is a binary search over where the words told
-    /// begin.
+    /// before every word, so the two parts encode apart exactly as they would together, fewer
+    /// words never take more tokens, and every word takes at least one: the cut is a binary
+    /// search over where the words told begin, among only the last `room` words.
     public func prompt(for vocabulary: Vocabulary, following: String) throws(VocabularyError) -> Prompt {
         let told = tokens(vocabulary.whisperPrompt)
         guard told.count <= limit else { throw .tooLong(tokens: told.count, limit: limit) }
         let room = min(Self.followedTokens, limit - told.count)
-        let words = following.split(whereSeparator: \.isWhitespace)
+        let words = following.split(whereSeparator: \.isWhitespace).suffix(room)
         func spoken(from start: Int) -> String { words[start...].map { " " + $0 }.joined() }
-        var (fits, over) = (words.count, -1)
+        var (fits, over) = (words.endIndex, words.startIndex - 1)
         while fits - over > 1 {
             let middle = (fits + over) / 2
             if tokens(spoken(from: middle)).count <= room { fits = middle } else { over = middle }

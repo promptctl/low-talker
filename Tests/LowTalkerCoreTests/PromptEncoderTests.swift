@@ -5,10 +5,15 @@ import TestProbes
 import Testing
 
 extension PromptEncoder {
-    /// One token per word, so a test counts the prompt by eye; the limit is the most
-    /// any test's vocabulary is told unless it says otherwise.
+    /// One token per word, `token`, so a test counts the prompt by eye and reads it as the words
+    /// it tells; the limit is the most any test's vocabulary is told unless it says otherwise.
     static func countingWords(limit: Int = 1000) -> PromptEncoder {
-        PromptEncoder(limit: limit) { text in text.split(separator: " ").map { _ in 0 } }
+        PromptEncoder(limit: limit) { text in text.split(separator: " ").map(token) }
+    }
+
+    /// A word's one token under `countingWords`, the same each time it is spelled.
+    static func token<Word: StringProtocol>(_ word: Word) -> Int {
+        word.unicodeScalars.reduce(0) { $0 &* 31 &+ Int($1.value) }
     }
 }
 
@@ -31,43 +36,33 @@ extension Prompting {
         #expect(try PromptEncoder.countingWords(limit: 0).prompt(for: .empty, following: "") == Prompt(tokens: [], followed: 0))
     }
 
-    /// An encoder that spells each word as its own token, so a test reads the prompt as words.
-    static func spelling(limit: Int = 1000) -> (PromptEncoder, [String: Int]) {
-        let words = "Kubernetes LowTalker one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen And so"
-            .split(separator: " ").map(String.init)
-        let ids = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($1, $0) })
-        return (PromptEncoder(limit: limit) { text in text.split(separator: " ").map { ids[String($0)]! } }, ids)
-    }
-
     /// The vocabulary is told first, whole, and then the last words of the text followed, as many
     /// as `followedTokens` holds: the clause before the cursor, never all of a long field.
     @Test func theTextFollowedIsItsLastWordsAfterTheVocabulary() throws {
-        let (encoder, ids) = Self.spelling()
         let field = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen"
-        let prompt = try encoder.prompt(for: Vocabulary([try Vocabulary.Term("Kubernetes")]), following: field)
-        let kept = Array(field.split(separator: " ").suffix(PromptEncoder.followedTokens)).map(String.init)
-        #expect(prompt.tokens == [ids["Kubernetes"]!] + kept.map { ids[$0]! })
+        let prompt = try PromptEncoder.countingWords().prompt(for: Vocabulary([try Vocabulary.Term("Kubernetes")]), following: field)
+        let kept = field.split(separator: " ").suffix(PromptEncoder.followedTokens)
+        #expect(prompt.tokens == (["Kubernetes"] + kept).map(PromptEncoder.token))
         #expect(prompt.followed == kept.joined(separator: " ").count)
     }
 
     /// The text gets only the room the vocabulary leaves, so a vocabulary near the limit is told
     /// whole and the field's text gives way: at the limit, none of it is told.
     @Test func theVocabularyTakesTheRoomFirst() throws {
-        let (encoder, ids) = Self.spelling(limit: 4)
         let vocabulary = Vocabulary([try Vocabulary.Term("Kubernetes"), try Vocabulary.Term("LowTalker")])
-        let prompt = try encoder.prompt(for: vocabulary, following: "one two three four")
-        #expect(prompt.tokens == ["Kubernetes", "LowTalker", "three", "four"].map { ids[$0]! })
+        let prompt = try PromptEncoder.countingWords(limit: 4).prompt(for: vocabulary, following: "one two three four")
+        #expect(prompt.tokens == ["Kubernetes", "LowTalker", "three", "four"].map(PromptEncoder.token))
         #expect(prompt.followed == "three four".count)
-        let (full, _) = Self.spelling(limit: 2)
-        #expect(try full.prompt(for: vocabulary, following: "one two three four") == Prompt(tokens: ["Kubernetes", "LowTalker"].map { ids[$0]! }, followed: 0))
+        #expect(try PromptEncoder.countingWords(limit: 2).prompt(for: vocabulary, following: "one two three four")
+            == Prompt(tokens: ["Kubernetes", "LowTalker"].map(PromptEncoder.token), followed: 0))
     }
 
     /// The field's own spacing is spoken as one space between words, and the count of what was
     /// followed is the field's own characters from the first word told to its end.
     @Test func theTextFollowedIsSpokenWordByWord() throws {
-        let (encoder, ids) = Self.spelling(limit: 3)
+        let encoder = PromptEncoder.countingWords(limit: 3)
         let prompt = try encoder.prompt(for: .empty, following: "one\n\nAnd  so\t ")
-        #expect(prompt.tokens == ["one", "And", "so"].map { ids[$0]! })
+        #expect(prompt.tokens == ["one", "And", "so"].map(PromptEncoder.token))
         #expect(prompt.followed == "one\n\nAnd  so\t ".count)
         #expect(try encoder.prompt(for: .empty, following: " \n\t") == Prompt(tokens: [], followed: 0))
     }

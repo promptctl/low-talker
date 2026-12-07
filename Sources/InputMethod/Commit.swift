@@ -154,7 +154,7 @@ public nonisolated struct Commit: Equatable, Sendable {
     /// The text before the selection in `reading`, after `run`: the text a dictation there would be
     /// fitted after, the run's words where they stand over the field's blanks, or why the field
     /// cannot be read. [LAW:one-source-of-truth] Read by the rule a dictation is placed by, so the
-    /// text the engine follows is the text the words are fitted to.
+    /// field's text the engine follows is the text a dictation there is fitted after.
     static func textBefore(against reading: FieldReading, after run: Run?) -> Result<String, Unreadable> {
         switch reading {
         case .readable(let context): .success(standing(run, at: context).before)

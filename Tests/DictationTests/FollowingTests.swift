@@ -20,8 +20,9 @@ import TestProbes
         let report = await rig.pressReport()
         _ = try report.outcome.get()
         #expect(engine.followed == ["Thanks for the notes, and "])
-        #expect(report.opened?.following == .told(followed: 26, of: 26))
-        #expect(report.record.contains("followed 26 of the 26 characters before the cursor"))
+        #expect(report.opened?.following?.before == .read(field: 26, held: 0))
+        #expect(report.opened?.following?.followed == 26)
+        #expect(report.record.contains("followed 26 of the 26 characters before its words, the field answering "))
         #expect(!report.record.contains("Thanks"))
     }
 
@@ -47,18 +48,33 @@ import TestProbes
         let report = await rig.pressReport()
         _ = try report.outcome.get()
         #expect(engine.followed == [""])
-        #expect(report.record.contains("followed nothing before the cursor, because the field cannot be read: it gives no document access"))
+        #expect(report.record.contains("followed nothing before its words, because the field cannot be read: it gives no document access, the field answering "))
+    }
+
+    /// A field the input method refuses an insert into, it refuses to read, so the press follows
+    /// nothing and the record says why.
+    @Test func aPressWhoseFieldIsRefusedFollowsNothingAndSaysWhy() async throws {
+        let engine = FakeTranscriber { _ in Transcript(typed: "hello") }
+        let rig = try await Rig(hearing: engine)
+        rig.inputMethod.typing("Dear Sam.")
+        rig.inputMethod.refusing(.refused(.noTextFieldHasFocus))
+        rig.hold()
+        let report = await rig.pressReport()
+        #expect(engine.followed == [""])
+        #expect(report.opened?.following?.before == .unread(.refused(.noTextFieldHasFocus)))
+        #expect(report.record.contains("followed nothing before its words, because the input method refused: \(Refusal.noTextFieldHasFocus.reason)"))
     }
 
     /// An engine that takes none of the text, as Parakeet takes no prompt, is still told it, and the
     /// record says it followed none of it.
     @Test func anEngineThatTakesNoPromptFollowsNoneOfIt() async throws {
-        let engine = FakeTranscriber(taking: { _ in 0 }) { _ in Transcript(typed: "hello") }
+        let engine = FakeTranscriber(following: { _ in 0 }) { _ in Transcript(typed: "hello") }
         let rig = try await Rig(hearing: engine)
         rig.inputMethod.typing("Dear Sam.")
         rig.hold()
         let report = await rig.pressReport()
-        #expect(report.opened?.following == .told(followed: 0, of: 9))
+        #expect(report.opened?.following?.before == .read(field: 9, held: 0))
+        #expect(report.opened?.following?.followed == 0)
     }
 
     /// What the engine is told is in the record however the decode ends.
@@ -69,11 +85,11 @@ import TestProbes
         rig.hold()
         let report = await rig.pressReport()
         guard case .failed = report.outcome else { Issue.record("\(report.outcome)"); return }
-        #expect(report.opened?.following == .told(followed: 9, of: 9))
+        #expect(report.opened?.following?.followed == 9)
     }
 
     /// Words held for want of a cursor go in ahead of the next press's own, so that press follows
-    /// them too.
+    /// them too, and its record counts them apart from the field's.
     @Test func aPressFollowsTheHeldWordsItsFirstInsertCarries() async throws {
         let engine = FakeTranscriber { clip in Transcript(typed: clip.samples.first == 1 ? "hello there" : " and more") }
         let rig = try await Rig(hearing: engine)
@@ -83,8 +99,10 @@ import TestProbes
         rig.inputMethod.refusing(nil)
         rig.inputMethod.typing("Dear Sam. ")
         rig.hold(speaking: [4, 5, 6])
-        _ = try await rig.session()
+        let report = await rig.pressReport()
+        _ = try report.outcome.get()
         #expect(engine.followed.last == "Dear Sam. hello there")
+        #expect(report.record.contains("followed 21 of the 21 characters before its words, 11 of them held, the field answering "))
         #expect(rig.inputMethod.field == "Dear Sam. hello there and more")
     }
 

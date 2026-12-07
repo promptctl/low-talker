@@ -303,7 +303,7 @@ private final class Buffer {
         transcription = Task {
             if let previous { await ended(previous) }
             try Task.checkCancellation()
-            return try await transcriber.transcribe(stream, expecting: vocabulary, following: "", partial: deltas.heard)
+            return try await transcriber.transcribe(stream, expecting: vocabulary, partial: deltas.heard)
         }
     }
 
