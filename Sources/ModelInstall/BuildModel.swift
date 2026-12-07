@@ -67,11 +67,18 @@ public enum BuildModel: Hashable, RawRepresentable, Sendable {
                             case .huggingFace(let revisions):
                                 if let revisions, !revisions.includesVoice { throw PocketInstallError.missingRevision }
                                 let hub = HubApiWrapper(downloadBase: voiceStore.directory, endpoint: Hub.endpoint.absoluteString)
-                                return try await voiceStore.fromHub(PocketPack.repository, at: ModelRevision.Commit(PocketPack.revision)!, through: hub, phase: phase) { listing in
+                                let manifest = try await voiceStore.fromHub(PocketPack.repository, at: ModelRevision.Commit(PocketPack.revision)!, through: hub, phase: phase) { listing in
                                     try pack.selection(part, in: listing)
                                 }
+                                if part == .encoder { return try voiceStore.preparePocketEncoder(from: voiceStore, manifest: manifest) }
+                                return manifest
                             case .store(let sourceStore):
-                                return try await voiceStore.copy(part, of: pack, from: sourceStore.voiceStore, phase: phase)
+                                let source = sourceStore.voiceStore
+                                if part == .encoder, case .damaged(.unexpectedManifest) = try source.recording(part, of: pack) {
+                                    let legacy = try Manifest(contentsOf: source.manifestURL(for: pack, part))
+                                    return try voiceStore.preparePocketEncoder(from: source, manifest: legacy)
+                                }
+                                return try await voiceStore.copy(part, of: pack, from: source, phase: phase)
                             }
                         }
                     }

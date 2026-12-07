@@ -97,3 +97,7 @@ for i in range(6):
 encoded = json.dumps(header, separators=(",", ":")).encode()
 encoded += b" " * (-len(encoded) % 8)
 (out / "stub.safetensors").write_bytes(struct.pack("<Q", len(encoded)) + encoded + payload)
+
+compile_model("mimi_encoder", {"audio": (1, 1, 240000)},
+              lambda x: [mb.tile(x=mb.reduce_mean(x=x["audio"], axes=[2], keep_dims=True),
+                                 reps=[1, 125, 1024], name="conditioning")])

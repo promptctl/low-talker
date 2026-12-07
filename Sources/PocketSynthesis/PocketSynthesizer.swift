@@ -83,7 +83,7 @@ public actor PocketSynthesizer: Synthesizer {
         while let chunk = chunks.next(encode: tokenizer.encode) {
             try Task.checkCancellation()
             let frames = try textConditioning(chunk.tokens)
-            var state = try conditioned(snapshot.expanded(), frames: frames, count: chunk.tokens.count)
+            var state = try Self.conditioned(using: prefill, snapshot.expanded(), frames: frames, count: chunk.tokens.count)
             var codec = try Dictionary(uniqueKeysWithValues: codecState.map { row in
                 (row.input, try tensor(row.shape, initial: row.input.hasSuffix("_cache") ? .nan : (row.input.hasSuffix("_first") ? 1 : 0)))
             })
@@ -126,7 +126,7 @@ public actor PocketSynthesizer: Synthesizer {
         return frames
     }
 
-    func conditioned(_ state: [String: MLMultiArray], frames: MLMultiArray, count: Int) throws -> [String: MLMultiArray] {
+    static func conditioned(using prefill: MLModel, _ state: [String: MLMultiArray], frames: MLMultiArray, count: Int) throws -> [String: MLMultiArray] {
         var inputs = state
         inputs["conditioning"] = frames
         inputs["valid_len"] = try tensor([1], initial: Float(count))

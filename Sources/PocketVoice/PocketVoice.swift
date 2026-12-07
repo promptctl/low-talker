@@ -14,14 +14,15 @@ public enum PocketPack: String, StoredModel {
     public static let repository = "FluidInference/pocket-tts-coreml"
     public static let revision = "c2e998e269e4d4b51f74061faddb8450cd8f9a9a"
     public static let checkpoint = "v2.1/english_2026-10"
-    public static let encoder = "mimi_encoderv2.mlmodelc"
+    public static let upstreamEncoder = "mimi_encoderv2.mlmodelc"
+    public static let encoder = "mimi_encoder-english_2026-10-6fb0dcad.mlmodelc"
     public static let sourceDirectory = "voice-store/" + revision
 
     public static let programs = ["cond_prefill", "flowlm_step", "flow_decoder_fused", "mimi_decoder"]
 
     public func entries(of part: Part) -> [String] {
         switch part {
-        case .encoder: [Self.encoder]
+        case .encoder: [Self.upstreamEncoder]
         case .weights:
             Self.programs.map { $0 + ".mlmodelc" } +
             ["manifest.json", "constants/mimi_init_state.npz", "constants_bin/tokenizer.model",
@@ -31,9 +32,21 @@ public enum PocketPack: String, StoredModel {
     }
 
     public func accepts(_ manifest: Manifest, for part: Part) -> Bool {
+        guard let expected = try? installedManifest(for: part) else { return false }
+        return expected == manifest
+    }
+
+    package func installedManifest(for part: Part) throws -> Manifest {
+        let origin = try upstreamManifest(for: part)
+        guard part == .encoder else { return origin }
+        return try Manifest(folder: origin.folder, files: origin.files.map {
+            Manifest.File(path: Self.encoder + $0.path.dropFirst(Self.upstreamEncoder.count), size: $0.size)
+        })
+    }
+
+    package func upstreamManifest(for part: Part) throws -> Manifest {
         let repo = "models/" + Self.repository
         let folder = part == .weights ? repo + "/" + Self.checkpoint : repo
-        guard manifest.folder == folder else { return false }
         let entries = Set(entries(of: part))
         let expected = Self.upstreamFiles.compactMap { path, size -> Manifest.File? in
             let prefix = part == .weights ? Self.checkpoint + "/" : ""
@@ -43,7 +56,7 @@ public enum PocketPack: String, StoredModel {
             guard entries.contains(relative) || entries.contains(root) else { return nil }
             return Manifest.File(path: relative, size: size)
         }
-        return manifest.files == expected.sorted { $0.path < $1.path }
+        return try Manifest(folder: folder, files: expected)
     }
 
 }

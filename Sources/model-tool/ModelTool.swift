@@ -27,7 +27,7 @@ struct ModelTool: AsyncParsableCommand {
             let rows = Voice.catalog.map { ["name": $0.name, "source": $0.source.rawValue, "url": $0.recording.absoluteString, "license": $0.source.license] }
             let pack: [String: Any] = ["name": PocketPack.english.rawValue, "revision": PocketPack.revision,
                 "repository": PocketPack.repository, "store": PocketPack.sourceDirectory,
-                "checkpoint": PocketPack.checkpoint, "encoder": PocketPack.encoder, "voices": rows]
+                "checkpoint": PocketPack.checkpoint, "encoder": PocketPack.upstreamEncoder, "voices": rows]
             let data = try JSONSerialization.data(withJSONObject: pack, options: [.sortedKeys, .withoutEscapingSlashes])
             print(String(decoding: data, as: UTF8.self))
         }
