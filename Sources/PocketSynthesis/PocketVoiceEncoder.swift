@@ -54,6 +54,10 @@ public actor PocketVoiceEncoder {
         self.bos = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     }
 
+    package static func validateSnapshot(_ data: Data) throws {
+        _ = try VoiceCache(VoiceConditioning(snapshot: data))
+    }
+
     public func encode(_ recording: VoiceRecording) throws -> VoiceConditioning {
         try Task.checkCancellation()
         let audio = try tensor([1, 1, VoiceRecording.encoderWindow])
