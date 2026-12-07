@@ -60,6 +60,17 @@ public enum BuildModel: Hashable, RawRepresentable, Sendable {
             let voiceStore = store.voiceStore
             return try await InstallLock.holding(voiceStore.directory, waiting: { phase(.waitingForAnotherInstall) }) {
                 if case .installed(let proof) = try voiceStore.presence(of: pack) { return proof.folder }
+                if case .whole = try voiceStore.recording(.weights, of: pack),
+                   case .damaged(.unexpectedManifest) = try voiceStore.recording(.encoder, of: pack) {
+                    let legacy = try Manifest(contentsOf: voiceStore.manifestURL(for: pack, .encoder))
+                    if legacy == (try pack.upstreamManifest(for: .encoder)),
+                       try legacy.faults(in: voiceStore.directory.appending(path: legacy.folder)).isEmpty {
+                        _ = try await voiceStore.whole(.encoder, of: pack) {
+                            try voiceStore.preparePocketEncoder(from: voiceStore, manifest: legacy)
+                        }
+                        return try voiceStore.installedModel(pack).folder
+                    }
+                }
                 return try await source.openArchive(named: rawValue, beside: voiceStore.directory, phase: phase) { source in
                     for part in pack.parts {
                         _ = try await voiceStore.whole(part, of: pack) {

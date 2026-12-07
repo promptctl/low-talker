@@ -70,7 +70,11 @@ struct VoiceCache {
             var packed: [Float] = []
             packed.reserveCapacity(2 * extent)
             for start in [0, capacity * width] {
-                for j in start..<start + extent { packed.append(cache[j].floatValue) }
+                for j in start..<start + extent {
+                    let value = cache[j].floatValue
+                    guard value.isFinite else { throw PackError.invalid("non-finite encoded voice cache") }
+                    packed.append(value)
+                }
             }
             append(prefix + "cache", type: "F32", shape: [2, 1, count, 16, 64], bytes: packed.withUnsafeBytes { Data($0) })
         }

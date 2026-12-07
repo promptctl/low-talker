@@ -16,7 +16,7 @@ public struct VoiceRecording: Sendable {
 
     public init(samples: [Float]) throws {
         guard samples.count <= Self.maximumSampleCount else { throw RecordingError.tooLong }
-        guard !samples.isEmpty, samples.allSatisfy(\.isFinite) else { throw RecordingError.invalidAudio }
+        guard !samples.isEmpty, samples.allSatisfy({ (-1...1).contains($0) }) else { throw RecordingError.invalidAudio }
         self.samples = samples
     }
 }
@@ -26,7 +26,7 @@ public enum RecordingError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .tooLong: "A voice recording can be at most \(Int(VoiceRecording.maximumDuration)) seconds long."
-        case .invalidAudio: "The recording must contain finite audio samples."
+        case .invalidAudio: "The recording must contain normalized audio samples between −1 and 1."
         }
     }
 }
@@ -67,10 +67,12 @@ public actor PocketVoiceEncoder {
             throw PackError.invalid("Mimi encoder conditioning shape")
         }
         let conditioning = try tensor([1, 256, VoiceCache.width])
-        conditioning.withUnsafeMutableBufferPointer(ofType: Float.self) { destination, _ in
+        try conditioning.withUnsafeMutableBufferPointer(ofType: Float.self) { destination, _ in
             _ = destination.update(from: bos)
             for index in 0..<(rows * VoiceCache.width) {
-                destination[VoiceCache.width + index] = features[index].floatValue
+                let value = features[index].floatValue
+                guard value.isFinite else { throw PackError.invalid("non-finite voice conditioning") }
+                destination[VoiceCache.width + index] = value
             }
         }
         try Task.checkCancellation()

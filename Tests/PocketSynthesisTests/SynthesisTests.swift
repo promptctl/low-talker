@@ -81,6 +81,8 @@ private func stubSynthesizer(eosLogit: Float = 0) throws -> PocketSynthesizer {
         #expect(VoiceRecording.maximumDuration == 10)
         #expect(throws: RecordingError.tooLong) { try VoiceRecording(samples: Array(repeating: 0, count: VoiceRecording.maximumSampleCount + 1)) }
         #expect(throws: RecordingError.invalidAudio) { try VoiceRecording(samples: []) }
+        #expect(throws: RecordingError.invalidAudio) { try VoiceRecording(samples: [.greatestFiniteMagnitude]) }
+        #expect(throws: RecordingError.invalidAudio) { try VoiceRecording(samples: [.nan]) }
         let bos = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: bos) }
         try Data(count: 1024 * 4).write(to: bos)
