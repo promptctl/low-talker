@@ -224,8 +224,14 @@ public struct ConfirmedCursor: Sendable {
 
     /// The words of `heard` past those already handed out, which are handed out now.
     public mutating func advance(through heard: [Transcript.Word]) -> Transcript {
-        let new = Transcript(words: Array(heard.dropFirst(handedOut)))
+        let new = past(heard)
         handedOut = max(handedOut, heard.count)
         return new
+    }
+
+    /// The words of `heard` past those already handed out, which stay to be handed out: a press's
+    /// words not yet committed, which it shows meanwhile.
+    public func past(_ heard: [Transcript.Word]) -> Transcript {
+        Transcript(words: Array(heard.dropFirst(handedOut)))
     }
 }

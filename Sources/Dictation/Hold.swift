@@ -463,6 +463,16 @@ public final class Hold {
     func failed(_ words: Transcript, by owner: (any Held.Owner)?, with failure: InsertFailure) -> Int {
         let warning = failure.account.facts
         guard failure.wordsMayHaveLanded else { return heldBack(words, by: owner, warning: warning) }
+        stand(words, by: owner, warning: warning)
+        return 0
+    }
+
+    /// What is held and then `words`, which `owner` said, may be at a cursor already, for the reason
+    /// `warning` gives the person: they stand, after the words that stood before them, until the
+    /// person places or dismisses them, as the words an insert that may have landed carried do, and
+    /// no insert carries them unasked. Words on their way with an insert the person dismissed stand
+    /// among the dismissed.
+    func stand(_ words: Transcript, by owner: (any Held.Owner)?, warning: String) {
         let unanswered = Held(unplaced: Held.Part(runs: offering(words, warning: warning, by: owner)), unaccounted: held?.standing)
         let answered = switch carried {
         case .dismissed?: state.withDismissed { $0.mayHaveLanded(warning) }
@@ -470,7 +480,6 @@ public final class Hold {
         }
         standingGeneration += 1
         move(to: answered.with(held: unanswered?.mayHaveLanded(warning)), carrying: nil)
-        return 0
     }
 
     /// The person threw `owner` away: its own words that no cursor took are let go, from what is

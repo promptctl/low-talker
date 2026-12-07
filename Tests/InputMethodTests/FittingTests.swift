@@ -86,4 +86,42 @@ import Testing
         #expect(Fitting.fit(fitting.transcript, between: fitting.before, and: fitting.after) == Fitting(text: fitting.fitted, rules: fitting.rules))
     }
 
+    /// Cut anywhere, a transcript fitted as words to commit and a marking after them is the
+    /// transcript fitted whole: what a marking shows is what its words become committed.
+    @Test(arguments: cases)
+    func aMarkingFittedWithItsWordsJoinsToTheirWholeFit(_ fitting: Case) {
+        let transcript = fitting.transcript
+        for cut in transcript.indices + [transcript.endIndex] {
+            let parts = Fitting.fit(String(transcript[..<cut]), marking: String(transcript[cut...]), between: fitting.before, and: fitting.after)
+            let at = transcript.distance(from: transcript.startIndex, to: cut)
+            #expect(parts.text + parts.marking == fitting.fitted, "cut at \(at)")
+            #expect(parts.rules == fitting.rules, "cut at \(at)")
+        }
+    }
+
+    @Test func theSpaceBeforeAMarkingWithNothingCommittedIsMarked() {
+        #expect(Fitting.fit("", marking: "there", between: "Hi.", and: "") == Fitting(text: "", marking: " There", rules: [.capitalized, .spacedBefore]))
+    }
+
+    @Test func theSpaceAfterACommitWithNothingMarkedIsCommitted() {
+        #expect(Fitting.fit("hello", marking: "", between: "", and: "world") == Fitting(text: "Hello ", marking: "", rules: [.capitalized, .spacedAfter]))
+    }
+
+    /// A capital that lengthens the first word moves where the marking begins with it.
+    @Test func aCapitalLengtheningTheWordsMovesWhereTheMarkingBegins() {
+        #expect(Fitting.fit("ﬁne", marking: " day", between: "", and: "") == Fitting(text: "Fine", marking: " day", rules: [.capitalized]))
+    }
+
+    /// Words shown marked and committed a pass later, the rest by the final, keep what the marking
+    /// showed: the capital a sentence's end gives, the space between, and the closing period a new
+    /// sentence after keeps.
+    @Test func wordsCommittedLaterKeepWhatTheirMarkingShowed() {
+        let shown = Fitting.fit("", marking: " hello there.", between: "Dear Sam.", and: " Bye")
+        let committed = Fitting.fit(" hello", marking: " there.", between: "Dear Sam.", and: " Bye")
+        let final = Fitting.fit(" there.", between: "Dear Sam." + committed.text, and: " Bye")
+
+        #expect(shown.marking == " Hello there.")
+        #expect(committed.text + committed.marking == shown.marking)
+        #expect(committed.text + final.text == shown.marking)
+    }
 }

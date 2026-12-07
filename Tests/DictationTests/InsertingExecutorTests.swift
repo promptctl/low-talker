@@ -27,7 +27,7 @@ import Testing
     @Test func wordsAtTheFocusAreInsertedAtTheCursor() async throws {
         let inputMethod = Self.inserting(into: Self.textEdit)
         let performed = try #require(await Executor(insertingThrough: inputMethod, clock: .system)
-            .insert(Transcript(typed: "héllo there"), following: nil, since: .keyUp(.now)))
+            .insert(Transcript(typed: "héllo there"), into: nil, since: .keyUp(.now)))
 
         #expect(inputMethod.inserted == ["héllo there"])
         #expect(performed.into == Self.textEdit)
@@ -43,7 +43,7 @@ import Testing
         inputMethod.selecting(7)
         inputMethod.landing { $0.uppercased() }
         let performed = try #require(await Executor(insertingThrough: inputMethod, clock: .system)
-            .insert(Transcript(typed: " evening"), following: nil, since: .keyUp(.now)))
+            .insert(Transcript(typed: " evening"), into: nil, since: .keyUp(.now)))
 
         #expect(performed.landed == " EVENING")
         #expect(performed.replaced == "morning")
@@ -58,7 +58,7 @@ import Testing
     /// commits where the cursor is then. [FRAMING:representation]
     @Test func theAppNamedIsTheOneTheInputMethodReached() async throws {
         let performed = try #require(await Executor(insertingThrough: Self.inserting(into: Self.slack), clock: .system)
-            .insert(Transcript(typed: "hi"), following: nil, since: .keyUp(.now)))
+            .insert(Transcript(typed: "hi"), into: nil, since: .keyUp(.now)))
 
         #expect(performed.into == Self.slack)
         #expect("\(performed)".hasPrefix("inserted 2 characters at the cursor in com.tinyspeck.slackmacgap, in place of 0 characters, key-up to acknowledged "))
@@ -69,9 +69,9 @@ import Testing
     @Test func eachInsertIsBoundToTheAppTheOneBeforeItReached() async throws {
         let inputMethod = Self.inserting(into: Self.textEdit)
         let executor = Executor(insertingThrough: inputMethod, clock: .system)
-        let first = try #require(await executor.insert(Transcript(typed: "one"), following: nil, since: .keyDown(.now)))
-        let second = try #require(await executor.insert(Transcript(typed: " two"), following: first, since: .keyDown(.now)))
-        _ = try await executor.insert(Transcript(typed: " three"), following: second, since: .keyUp(.now))
+        let first = try #require(await executor.insert(Transcript(typed: "one"), into: nil, since: .keyDown(.now)))
+        let second = try #require(await executor.insert(Transcript(typed: " two"), into: first.into, since: .keyDown(.now)))
+        _ = try await executor.insert(Transcript(typed: " three"), into: second.into, since: .keyUp(.now))
 
         #expect(inputMethod.destinations == [.cursorInFront, .app(Self.textEdit.rawValue), .app(Self.textEdit.rawValue)])
     }
@@ -81,7 +81,7 @@ import Testing
         let inputMethod = Self.inserting(into: Self.textEdit)
         let executor = Executor(insertingThrough: inputMethod, clock: .system)
         for blank in [Transcript(words: []), Transcript(words: [.init(text: " ", time: 0...0, confidence: 1.0)])] {
-            #expect(try await executor.insert(blank, following: nil, since: .keyUp(.now)) == nil)
+            #expect(try await executor.insert(blank, into: nil, since: .keyUp(.now)) == nil)
         }
         #expect(inputMethod.asked == 0)
     }
@@ -94,7 +94,7 @@ import Testing
         inputMethod.refusing(failed.failure)
         let thrown = try await #require(throws: InsertFailure.self) {
             try await Executor(insertingThrough: inputMethod, clock: .system)
-                .insert(Transcript(typed: "héllo there"), following: nil, since: .keyUp(.now))
+                .insert(Transcript(typed: "héllo there"), into: nil, since: .keyUp(.now))
         }
 
         #expect(thrown == failed.failure)

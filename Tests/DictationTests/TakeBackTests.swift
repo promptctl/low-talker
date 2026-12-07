@@ -17,7 +17,7 @@ import TestProbes
         let executor = Executor(insertingThrough: inputMethod, clock: .system)
         var performed: [Executor.Performed] = []
         for text in texts {
-            performed.append(try #require(try await executor.insert(Transcript(typed: text), following: performed.last, since: .keyUp(.now))))
+            performed.append(try #require(try await executor.insert(Transcript(typed: text), into: performed.last?.into, since: .keyUp(.now))))
         }
         return performed
     }
@@ -29,7 +29,7 @@ import TestProbes
 
     /// An insert the input method answered landing as `landed`, in place of `replaced`.
     private static func performed(_ landed: String, replacing replaced: String? = "") -> Executor.Performed {
-        Executor.Performed(landed: landed, replaced: replaced, into: BundleID(rawValue: "com.apple.TextEdit"), acknowledged: .zero, since: .up)
+        Executor.Performed(landed: landed, replaced: replaced, into: BundleID(rawValue: "com.apple.TextEdit"), marked: nil, acknowledged: .zero, since: .up)
     }
 
     /// The press's first commit lands, and a later insert carries earlier dictation and the
@@ -45,10 +45,10 @@ import TestProbes
         landed.landed(performed[1], carrying: Self.carried((" first", earlier), (" again", press)), then: Transcript(typed: " there"), of: press)
         inputMethod.landing { $0 + "." }
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
+        _ = try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request(ending: nil)))
 
         #expect(inputMethod.field == " first.")
-        #expect(landed.request?.words == 3)
+        #expect(landed.request(ending: nil)?.words == 3)
         #expect(landed.earlierWords == 1)
     }
 
@@ -63,11 +63,11 @@ import TestProbes
         inputMethod.landing { _ in "" }
         var landed = TakeBack()
         landed.landed(try await Self.field(inputMethod, " hello")[0], carrying: nil, then: Transcript(typed: " hello"), of: press)
-        #expect(landed.request == nil)
+        #expect(landed.request(ending: nil) == nil)
 
         inputMethod.landing { $0 }
         landed.landed(try await Self.field(inputMethod, " there")[0], carrying: nil, then: Transcript(typed: " there"), of: press)
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
+        _ = try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request(ending: nil)))
 
         #expect(inputMethod.takeBacks == [" there"])
         #expect(inputMethod.field == "Good morning")
@@ -88,8 +88,8 @@ import TestProbes
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(typed: " hello"), of: press)
         let since = Date.now
 
-        try await Executor(insertingThrough: inputMethod, clock: .system, log: Logger(subsystem: "lowtalker", category: "take-back-restoring"))
-            .takeBack(try #require(landed.request))
+        _ = try await Executor(insertingThrough: inputMethod, clock: .system, log: Logger(subsystem: "lowtalker", category: "take-back-restoring"))
+            .takeBack(try #require(landed.request(ending: nil)))
 
         #expect(inputMethod.field == "Good old words morning")
         let lines = try await loggedLines(category: "take-back-restoring", since: since)
@@ -110,7 +110,7 @@ import TestProbes
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: press)
         landed.landed(performed[1], carrying: nil, then: Transcript(typed: " hello"), of: press)
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
+        _ = try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request(ending: nil)))
 
         #expect(inputMethod.field == "Good old words")
     }
@@ -125,7 +125,7 @@ import TestProbes
         var landed = TakeBack()
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(typed: " hello"), of: press)
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
+        _ = try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request(ending: nil)))
 
         #expect(inputMethod.takeBacks == ["old words hello"])
         #expect(inputMethod.field == "old words")
@@ -142,7 +142,7 @@ import TestProbes
         var landed = TakeBack()
         landed.landed(performed[0], carrying: nil, then: Transcript(typed: " hello there"), of: press)
 
-        try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request))
+        _ = try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(try #require(landed.request(ending: nil)))
 
         #expect(inputMethod.takeBacks == [" Hello There"])
         #expect(inputMethod.field == "")
@@ -156,10 +156,10 @@ import TestProbes
         var landed = TakeBack()
         landed.landed(Self.performed(" hello"), carrying: nil, then: Transcript(typed: " hello"), of: press)
         landed.landed(Self.performed(" first there"), carrying: Self.carried((" first", nil)), then: Transcript(typed: " there"), of: press)
-        let request = try #require(landed.request)
+        let request = try #require(landed.request(ending: nil))
 
         await #expect(throws: InsertFailure.refused(.wordsCannotBeTakenBack)) {
-            try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(request)
+            _ = try await Executor(insertingThrough: inputMethod, clock: .system).takeBack(request)
         }
         #expect(inputMethod.field == " hello first typed there")
     }
@@ -172,7 +172,7 @@ import TestProbes
         var landed = TakeBack()
         landed.landed(performed[0], carrying: Self.carried(("old words", nil)), then: Transcript(words: []), of: Speaker())
 
-        #expect(landed.request == nil)
+        #expect(landed.request(ending: nil) == nil)
         #expect(landed.earlierWords == 2)
     }
 }

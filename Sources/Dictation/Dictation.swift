@@ -114,8 +114,11 @@ public final class Dictation {
             /// What the press's words land after and how much of it the engine was told: nil when the
             /// field was never read, since the press had no engine or ended before its read.
             public let following: Following?
+            /// What the press showed of its words not yet committed, as marked text, and how it ended.
+            public let preview: Preview
             /// How many characters of the field's own its inserts took the place of, however it
-            /// ended, a cancel that put them back included: what `stillReplaced` is read from.
+            /// ended, a cancel that put them back included, less those another ending put back over
+            /// its marking: what `stillReplaced` is read from.
             let replaced: Int
         }
 
@@ -145,8 +148,50 @@ public final class Dictation {
             let microphone = "microphone: \(self.microphone)"
             return opened.map { opened in
                 let unread = opened.unread.map { "\(counted($0.passes, "pass", "passes")) the engine failed to read, the latest as \($0.latest.account.facts)" } ?? "0 passes the engine failed to read"
-                return "\(opened.duringPress), \(unread), \(opened.following.map(\.description) ?? "followed nothing, the field never read"); \(microphone)"
+                return "\(opened.duringPress), \(unread), \(opened.following.map(\.description) ?? "followed nothing, the field never read"), \(opened.preview); \(microphone)"
             } ?? microphone
+        }
+    }
+
+    /// What a press showed in the field of its words not yet committed, as marked text, and how
+    /// the last of it ended: counts and reasons, never the words. [LAW:nothing-unseen]
+    public enum Preview: Sendable, Equatable, CustomStringConvertible {
+        /// None was shown: the field shows none, for its reason, or no words waited to be committed
+        /// while the press committed.
+        case none(unshown: String?)
+        /// The field showed `partials` passes, and the last ended so.
+        case shown(partials: Int, ended: Ending)
+
+        public enum Ending: Sendable, Equatable, CustomStringConvertible {
+            /// The press's own words went in over it: the final transcript's, or a commit's.
+            case replaced
+            /// The press took it away, putting back `restored` characters of the field's own text it
+            /// alone took the place of.
+            case removed(restored: Int)
+            /// The press's cancel took it back with its words.
+            case takenBack
+            /// The app ended it itself, keeping it as typed text, or keeping or dropping it unsaid.
+            case endedByApp(keptAsTyped: Bool)
+            /// It is still marked, and why.
+            case leftMarked(String)
+
+            public var description: String {
+                switch self {
+                case .replaced: "replaced by its words"
+                case .removed(let restored): "taken away, \(counted(restored, "character", "characters")) of the field's own put back"
+                case .takenBack: "taken back with its words"
+                case .endedByApp(let typed): typed ? "ended by the app, kept as typed text" : "ended by the app, which did not say what it kept"
+                case .leftMarked(let why): "left marked: \(why)"
+                }
+            }
+        }
+
+        public var description: String {
+            switch self {
+            case .none(let unshown?): "no preview, because \(unshown)"
+            case .none(nil): "no preview, no words waiting to be committed"
+            case let .shown(partials, ended): "a preview of \(counted(partials, "pass", "passes")), \(ended)"
+            }
         }
     }
 
@@ -222,9 +267,11 @@ public final class Dictation {
     /// What the press showed is read once, at key-up: a pass or a commit that ends after it
     /// changes nothing that is read again.
     private final class Streaming: Held.Owner {
-        /// The confirmed words not yet handed out.
+        /// The confirmed words not yet handed out, and the words past them the press shows marked
+        /// after them, within its composition, while it shows one.
         struct Run {
             let words: Transcript
+            let showing: Executor.Showing?
             let since: Executor.Since
         }
 
@@ -236,6 +283,9 @@ public final class Dictation {
             /// The key is down and its audio already lacks speech, so it commits nothing more. A
             /// loss never heals (`AudioCapture.missing`), so a press that has one never ends released.
             case lost
+            /// The key is down and the app ended the press's composition itself, so it commits
+            /// nothing more: what it kept may already hold the words heard past its commits.
+            case compositionEnded(CompositionEnded)
             case ended(Ending)
 
             /// Whether its confirmed words are still committed: while the key is down and its
@@ -243,8 +293,47 @@ public final class Dictation {
             var commits: Bool {
                 switch self {
                 case .open, .ended(.released): true
-                case .lost, .ended(.cut), .ended(.usedAsModifier), .ended(.cancelled): false
+                case .lost, .compositionEnded, .ended(.cut), .ended(.usedAsModifier), .ended(.cancelled): false
                 }
+            }
+        }
+
+        /// What the field shows of the press's words not yet committed, as each answer said.
+        struct Shown: Sendable {
+            /// Passes the field showed.
+            var partials = 0
+            /// The marking the field shows now, as the press asked it, how many words it is, and the
+            /// app whose client shows it; nil where it shows none.
+            var standing: (marking: String, words: Int, into: BundleID)?
+            /// Why the field shows the press none, once an answer said: none is asked again.
+            var unshown: String?
+            /// How its composition ended, once it did.
+            var ended: Preview.Ending?
+            /// What the app kept of a composition it ended: how many of the press's words, and
+            /// whether as typed text.
+            var kept: (words: Int, typed: Bool)?
+            /// Characters of the field's own text an ending put back over the marked text.
+            var restored = 0
+
+            /// What an answer to a request carrying the composition said is marked now.
+            mutating func answered(_ marked: Marked?, asked marking: Transcript?, into: BundleID) {
+                switch marked {
+                case .shown?:
+                    partials += 1
+                    standing = marking.map { ($0.text, $0.words.count, into) }
+                case .cleared?: (standing, ended) = (nil, .replaced)
+                // A marking the client did not report back was taken away, the earlier one with it.
+                case .unshown(let reason)?: (standing, unshown, ended) = (nil, reason, partials == 0 ? ended : .removed(restored: 0))
+                case .stranded(let length)?: (standing, ended) = (nil, .leftMarked("\(counted(length, "UTF-16 unit", "UTF-16 units")) still marked"))
+                case nil: break
+                }
+            }
+
+            /// What the press's record says of it. [LAW:no-silent-failure] Every ending says how it
+            /// ended, so one still standing, or ended by no ending, is marked text left behind.
+            var preview: Preview {
+                partials == 0 ? .none(unshown: unshown)
+                    : .shown(partials: partials, ended: standing == nil ? ended ?? .leftMarked("never taken away") : .leftMarked("never taken away"))
             }
         }
 
@@ -258,14 +347,24 @@ public final class Dictation {
             /// The capture's reading of what the press's audio already lacks: nil until the
             /// microphone is open, and for a press refused before it was.
             var missing: (@MainActor @Sendable () -> CapturedAudio.Loss?)?
+            /// The inserts that landed text, the press's commits.
             var performed: [Executor.Performed] = []
             var words = 0
+            /// The app the press's requests went to, once one was answered: where every later one goes.
+            var into: BundleID?
+            /// Characters of the field's own text its requests took the place of, its marking's included.
+            var replaced = 0
+            var shown = Shown()
             var provenance = Provenance()
             var reported = false
             /// What the press's words land after and how much of it the engine was told, set by the
             /// decode once the field is read and again once the engine is told it.
             var following: Following?
         }
+
+        /// The press's composition: what it shows marked in the field, under the id it mints as its
+        /// key goes down, so every request it makes names the same one (`Composition`).
+        let composition = Composition(id: UUID())
 
         /// What the press's inserts did with its words, from facts recorded as each is answered, so
         /// that cancelling it can take back exactly what it put at the cursor. What it failed to put
@@ -428,14 +527,14 @@ public final class Dictation {
             let missing = state.withLock { state -> (@MainActor @Sendable () -> CapturedAudio.Loss?)? in
                 switch state.phase {
                 case .open: state.missing
-                case .lost, .ended: nil
+                case .lost, .compositionEnded, .ended: nil
                 }
             }
             if let missing, missing() != nil {
                 enter { phase in
                     switch phase {
                     case .open: .lost
-                    case .lost, .ended: phase
+                    case .lost, .compositionEnded, .ended: phase
                     }
                 }
             }
@@ -443,12 +542,24 @@ public final class Dictation {
                 // A press that commits nothing more has no run, so the key-down it is timed from is moot.
                 let since: Executor.Since = switch state.phase {
                 case .ended(.released(_, let keyUp, _)): .keyUp(keyUp)
-                case .open, .lost, .ended: .keyDown(keyDown)
+                case .open, .lost, .compositionEnded, .ended: .keyDown(keyDown)
                 }
-                let run = state.cursor.advance(through: state.phase.commits ? state.partial.confirmed.words : [])
+                let commits = state.phase.commits
+                let run = state.cursor.advance(through: commits ? state.partial.confirmed.words : [])
+                // The words past those handed out, which the press shows marked after them while the
+                // field shows what it is asked.
+                let marking = state.cursor.past(state.partial.reading.words)
+                let previews = commits && state.shown.unshown == nil
+                // A marking of nothing, or of what the field shows already, asks nothing on its own:
+                // what stands stays until words replace it or the press ends, since it may stand
+                // over the selection it replaced, which only an ending puts back.
+                let shows = previews && !marking.isBlank && marking.text != state.shown.standing?.marking
+                // The composition is carried by a request that marks words or commits over marked
+                // ones; with neither, the request is the insert it always was.
+                let composing = shows || previews && state.shown.standing != nil
                 // [LAW:one-source-of-truth] Nothing said is the transcript's test, the one the
                 // executor refuses an insert by.
-                return run.isBlank ? nil : Run(words: run, since: since)
+                return run.isBlank && !shows ? nil : Run(words: run, showing: composing ? Executor.Showing(marking, in: composition) : nil, since: since)
             }
         }
 
@@ -458,14 +569,17 @@ public final class Dictation {
         }
 
         /// An insert of `words` of the press's landed at the cursor, carrying the held runs of
-        /// `placed` ahead of them, in that order. The press's own are those words and the held
-        /// ones the hold says it said, which is what it would take back; the rest it carried is
-        /// delivered earlier dictation.
-        func landed(_ placed: Placed, _ words: Transcript) {
+        /// `placed` ahead of them, in that order, and `showing` marked after them. The press's own
+        /// are those words and the held ones the hold says it said, which is what it would take
+        /// back; the rest it carried is delivered earlier dictation.
+        func landed(_ placed: Placed, _ words: Transcript, showing: Executor.Showing?) {
             state.withLock { state in
                 if let performed = placed.performed {
-                    state.performed.append(performed)
+                    if !performed.landed.isEmpty { state.performed.append(performed) }
+                    state.into = performed.into
+                    state.replaced += performed.replaced?.count ?? 0
                     state.provenance.takeBack.landed(performed, carrying: placed.carried, then: words, of: self)
+                    state.shown.answered(performed.marked, asked: showing?.marking, into: performed.into)
                 }
                 state.words += placed.words
             }
@@ -473,12 +587,80 @@ public final class Dictation {
 
         /// An insert failed. One that may have landed covers everything it carried, which stands;
         /// one that cannot have landed left its words with the hold, which tells them by the press,
-        /// or let them go, for a press thrown away.
+        /// or let them go, for a press thrown away. One the app's ended composition answered stops
+        /// the press's commits, and what it kept of the press's marking counts as the press's.
         func failed(_ unplaced: Unplaced) {
             state.withLock { state in
                 if unplaced.failure.wordsMayHaveLanded { state.provenance.standingWords += unplaced.carried }
                 state.provenance.forgotten += unplaced.forgotten
             }
+            guard case .compositionEnded(let ended) = unplaced.failure else { return }
+            state.withLock { state in
+                let typed = if case .committed = ended.kept { true } else { false }
+                state.shown.kept = state.shown.standing.map { ($0.words, typed) }
+                (state.shown.standing, state.shown.ended) = (nil, .endedByApp(keptAsTyped: typed))
+            }
+            enter { phase in
+                switch phase {
+                case .open: .compositionEnded(ended)
+                // Ended after key-up, by the commits that run on to the end of the decode.
+                case .ended(.released): .ended(.cut(.compositionEnded(ended)))
+                case .lost, .compositionEnded, .ended: phase
+                }
+            }
+        }
+
+        /// The press's composition the field shows, and the app showing it; nil where it shows none.
+        var standing: TakeBack.Standing? {
+            state.withLock { state in state.shown.standing.map { TakeBack.Standing(composition: composition, into: $0.into) } }
+        }
+
+        /// The app the press's requests went to, once one was answered.
+        var into: BundleID? {
+            state.withLock(\.into)
+        }
+
+        /// The press ended its composition: the field answered `marked` after the request ending it,
+        /// which put back `restored` characters of the field's own text, or the request failed.
+        func endedComposition(_ answered: Result<Marked?, InsertFailure>, restored: Int, by ending: Preview.Ending) {
+            state.withLock { state in
+                state.shown.standing = nil
+                state.shown.ended = switch answered {
+                case .success(.stranded(let length)?): .leftMarked("\(counted(length, "UTF-16 unit", "UTF-16 units")) still marked")
+                case .success: ending
+                case .failure(let failure): .leftMarked("the request to take it away failed: \(failure.account.facts)")
+                }
+                if case .success = answered { state.shown.restored += restored }
+            }
+        }
+
+        /// What the press's record says of its marked text.
+        var preview: Preview {
+            state.withLock(\.shown.preview)
+        }
+
+        /// The words of the press at the cursor: its commits', and those the app kept as typed text
+        /// of a composition it ended. [LAW:one-source-of-truth] Every count of the press's words
+        /// reads these.
+        var landedWords: Int {
+            state.withLock { $0.words + ($0.shown.kept.map { $0.typed ? $0.words : 0 } ?? 0) }
+        }
+
+        /// The words of the press that may be at a cursor: those in its inserts that may have
+        /// landed, and those of a composition the app ended without the input method keeping it.
+        var standingWords: Int {
+            state.withLock { $0.provenance.standingWords + ($0.shown.kept.map { $0.typed ? 0 : $0.words } ?? 0) }
+        }
+
+        /// `count` more of the press's words stand, held as words that may be at a cursor.
+        func stood(_ count: Int) {
+            state.withLock { $0.provenance.standingWords += count }
+        }
+
+        /// Characters of the field's own text the press's requests took the place of that no
+        /// ending of its composition put back.
+        var replacedCharacters: Int {
+            state.withLock { $0.replaced - $0.shown.restored }
         }
 
         /// The hold let go of `count` of the press's words no cursor took, since the person threw it away.
@@ -509,21 +691,24 @@ public final class Dictation {
         var ending: Ending {
             switch state.withLock({ $0.phase }) {
             case .ended(let ending): ending
-            case .open, .lost: preconditionFailure("a press is heard once its key-up has ended it")
+            case .open, .lost, .compositionEnded: preconditionFailure("a press is heard once its key-up has ended it")
             }
         }
 
         /// The key-up ended the press as `ending`, unless an Escape reached it first: a cancel
-        /// stands. A press that commits nothing more stops its commits here; its decode goes on
-        /// to the end of its audio, and each pass is still shown, so what it hears past the
-        /// commits is held. [LAW:no-silent-failure] An ending that is a cancel is one, so it says
-        /// whether this threw the press away, as `cancel` does.
+        /// stands. A press whose composition the app ended is cut short by it, unless the chord was
+        /// a typed key's modifier, which no ending outranks either. A press that commits nothing
+        /// more stops its commits here; its decode goes on to the end of its audio, and each pass is
+        /// still shown, so what it hears past the commits is held. [LAW:no-silent-failure] An ending
+        /// that is a cancel is one, so it says whether this threw the press away, as `cancel` does.
         func end(_ ending: Ending) -> Bool {
             if case .cancelled = ending { return cancel() }
             enter { phase in
-                switch phase {
-                case .ended(.cancelled): phase
-                case .open, .lost, .ended: .ended(ending)
+                switch (phase, ending) {
+                case (.ended(.cancelled), _): phase
+                case (.compositionEnded, .usedAsModifier): .ended(.usedAsModifier)
+                case (.compositionEnded(let ended), _): .ended(.cut(.compositionEnded(ended)))
+                case (.open, _), (.lost, _), (.ended, _): .ended(ending)
                 }
             }
             return false
@@ -535,7 +720,7 @@ public final class Dictation {
         func cancel() -> Bool {
             switch enter({ _ in .ended(.cancelled) }) {
             case .ended(.cancelled): false
-            case .open, .lost, .ended: true
+            case .open, .lost, .compositionEnded, .ended: true
             }
         }
 
@@ -625,6 +810,9 @@ public final class Dictation {
     private enum Cut: Sendable {
         case lapsed
         case lost(CapturedAudio.Loss)
+        /// The app ended the press's composition itself, keeping what it showed or not: what it
+        /// kept may already hold the words heard past the press's commits, so they stand.
+        case compositionEnded(CompositionEnded)
 
         /// What stopped the press, which the hold tells beside the words and the report tells
         /// beside what became of them.
@@ -632,6 +820,17 @@ public final class Dictation {
             switch self {
             case .lapsed: PressLapsed()
             case .lost(let lost): SpeechLost(lost: lost)
+            case .compositionEnded(let ended): ended
+            }
+        }
+
+        /// Whether what the press heard past its commits may be at a cursor already, so it stands
+        /// for the person rather than being offered: it may be among what the app kept. The
+        /// insert the app's ending answered is the cut itself, so no earlier one is told beside it.
+        var restMayHaveLanded: Bool {
+            switch self {
+            case .lapsed, .lost: false
+            case .compositionEnded: true
             }
         }
     }
@@ -646,7 +845,7 @@ public final class Dictation {
 
         var opened: Report.Opened {
             Report.Opened(duringPress: duringPress, unread: streaming.unread, capture: capture, following: streaming.following,
-                          replaced: streaming.landed.performed.compactMap(\.replaced).joined().count)
+                          preview: streaming.preview, replaced: streaming.replacedCharacters)
         }
     }
 
@@ -1084,7 +1283,7 @@ public final class Dictation {
         for await _ in streaming.wakes {
             guard let run = streaming.take() else { continue }
             do throws(InsertFailure) {
-                let placed = try await place(run.words, for: streaming, since: run.since)
+                let placed = try await place(run.words, showing: run.showing, for: streaming, since: run.since)
                 unplaced = placed.performed == nil ? unplaced : nil
             } catch {
                 unplaced = error
@@ -1093,13 +1292,14 @@ public final class Dictation {
         return unplaced
     }
 
-    /// Places `words` for the press `streaming` hears, and counts what became of them.
-    /// [LAW:single-enforcer] Every insert a press makes passes here, its commits and what key-up
-    /// leaves alike, so its counts of words landed and words that may have landed are of all of them.
-    private func place(_ words: Transcript, for streaming: Streaming, since: Executor.Since) async throws(InsertFailure) -> Placed {
+    /// Places `words` for the press `streaming` hears, `showing` marked after them, and counts
+    /// what became of them. [LAW:single-enforcer] Every insert a press makes passes here, its
+    /// commits and what key-up leaves alike, so its counts of words landed and words that may have
+    /// landed are of all of them, and what it shows marked is recorded from every answer.
+    private func place(_ words: Transcript, showing: Executor.Showing? = nil, for streaming: Streaming, since: Executor.Since) async throws(InsertFailure) -> Placed {
         do throws(Unplaced) {
-            let placed = try await place(words, by: streaming, following: streaming.landed.performed.last, since: since)
-            streaming.landed(placed, words)
+            let placed = try await place(words, showing: showing, by: streaming, into: streaming.into, since: since)
+            streaming.landed(placed, words, showing: showing)
             return placed
         } catch {
             streaming.failed(error)
@@ -1107,15 +1307,17 @@ public final class Dictation {
         }
     }
 
-    /// Inserts what is held, then `words`, which `owner` said, as one insert.
+    /// Inserts what is held, then `words`, which `owner` said, as one insert, `showing` marked
+    /// after them, into `bound`, the app the same dictation's requests went to.
     /// [LAW:single-enforcer] Every insert the loop makes passes through here, so held words land
     /// ahead of every word said after them, and a failed insert's words are held rather than lost.
     /// Throws as the executor does.
-    private func place(_ words: Transcript, by owner: (any Held.Owner)?, following last: Executor.Performed?, since: Executor.Since) async throws(Unplaced) -> Placed {
+    private func place(_ words: Transcript, showing: Executor.Showing? = nil, by owner: (any Held.Owner)?, into bound: BundleID?,
+                       since: Executor.Since) async throws(Unplaced) -> Placed {
         let carried = hold.sending()
         let offered = Transcript(words: (carried?.words.words ?? []) + words.words)
         do throws(InsertFailure) {
-            let performed = try await executor.insert(offered, following: last, since: since)
+            let performed = try await executor.insert(offered, showing: showing, into: bound, since: since)
             // An insert of nothing is no proof a cursor takes words, so a warning stands.
             performed.map { _ in hold.landed() }
             return Placed(performed: performed, words: performed.map { _ in offered.words.count } ?? 0, carried: carried)
@@ -1158,7 +1360,7 @@ public final class Dictation {
                     return Executor.log.notice("an ask to insert the held words was let go: what may have landed was set anew before its turn")
                 }
                 // A failure is the hold's to show, and `place` has told it.
-                _ = try? await self.place(Transcript(words: []), by: nil, following: nil, since: .asked(asked))
+                _ = try? await self.place(Transcript(words: []), by: nil, into: nil, since: .asked(asked))
             }
         }
     }
@@ -1183,7 +1385,7 @@ public final class Dictation {
     private func offer(since: Executor.Since) {
         queue("an offer of the held words, for \(since.key.rawValue)") {
             // A failure is the hold's to show, and `place` has told it.
-            _ = try? await self.place(Transcript(words: []), by: nil, following: nil, since: since)
+            _ = try? await self.place(Transcript(words: []), by: nil, into: nil, since: since)
         }
     }
 
@@ -1223,18 +1425,25 @@ public final class Dictation {
     /// this dictation's.
     private func cancel(_ heard: Heard) async throws(Failed) -> Report.Outcome {
         let own = heard.streaming.provenance
+        // The composition the field shows, which the take-back ends with the press's words.
+        let standing = heard.streaming.standing
         // [LAW:one-source-of-truth] What the take-back did, which the counts are read off: none to
         // make, or the request and why the input method did not carry it out, if it did not.
         var tookBack: (request: TakeBack.Request, refused: InsertFailure?)?
-        if let request = own.takeBack.request {
-            do throws(InsertFailure) { try await executor.takeBack(request); tookBack = (request, nil) } catch { tookBack = (request, error) }
+        if let request = own.takeBack.request(ending: standing) {
+            let answered = await Result { () async throws(InsertFailure) in try await executor.takeBack(request) }
+            if standing != nil { heard.streaming.endedComposition(answered, restored: 0, by: .takenBack) }
+            tookBack = switch answered {
+            case .success: (request, nil)
+            case .failure(let error): (request, error)
+            }
         }
         let done: TakeBack.Request? = if case (let request, nil)? = tookBack { request } else { nil }
         // The engine's turn passes on only when the decode ends, so it is waited out, and what it
         // heard past the commits is counted as dropped.
         let dropped = words(past: heard.streaming, in: await heard.decode.value)
         let cancelled = Cancelled(
-            takenBack: done?.words ?? 0, restored: done?.takeBack.restoring.count ?? 0,
+            takenBack: done?.words ?? 0, restored: done?.restoring.count ?? 0,
             earlierWordsLanded: own.takeBack.earlierWords,
             forgotten: own.forgotten,
             standing: own.standingWords, discarded: dropped.isBlank ? 0 : dropped.words.count)
@@ -1268,7 +1477,28 @@ public final class Dictation {
     /// how it ended is read after each, before anything a cancel could not undo: after its
     /// commits, after its decode, before any word is held or speech kept, and after the one
     /// insert past that, whose words a cancel takes back.
+    ///
+    /// [LAW:no-silent-failure] Marked text the press leaves in the field is its failure, whatever
+    /// else it came to, which that failure tells after it.
     private func hear(_ heard: Heard) async throws(Failed) -> Report.Outcome {
+        let outcome = await Result { () async throws(Failed) in try await hearing(heard) }
+        guard case .shown(_, .leftMarked(let why)) = heard.streaming.preview, let into = heard.streaming.into else { return try outcome.get() }
+        let then: (any Accounted)? = if case .failure(let failed) = outcome { failed.failure } else { nil }
+        throw Failed(PreviewLeftMarked(app: into, why: why, then: then))
+    }
+
+    /// Ends the press's composition where the field still shows it, before anything of the press is
+    /// held: its marked text taken away, and the field's own text it alone took the place of put
+    /// back over it (`TakeBack.ending`). What becomes of it is the press's to report.
+    private func endComposition(of streaming: Streaming) async {
+        guard let standing = streaming.standing else { return }
+        let request = streaming.provenance.takeBack.ending(standing)
+        let restored = request.takeBack?.restoring.count ?? 0
+        let answered = await Result { () async throws(InsertFailure) in try await executor.end(request) }
+        streaming.endedComposition(answered, restored: restored, by: .removed(restored: restored))
+    }
+
+    private func hearing(_ heard: Heard) async throws(Failed) -> Report.Outcome {
         let unplaced = await heard.committing.value
         // A cancelled press takes its words back as soon as its commits have drained, which is
         // when it is cancelled and not after a decode that may be loading a model.
@@ -1277,14 +1507,20 @@ public final class Dictation {
         // [LAW:no-silent-failure] Whatever stopped the press, the report says how many of its
         // words are already at the cursor, how many may be, and how many the hold offers.
         func stopped(_ cause: PressStopped.Cause) -> Failed {
-            Failed(PressStopped(landed: heard.streaming.landed.words, standing: heard.streaming.provenance.standingWords, held: hold.held?.offered?.count(by: heard.streaming) ?? 0, cause: cause))
+            Failed(PressStopped(landed: heard.streaming.landedWords, standing: heard.streaming.standingWords, held: hold.held?.offered?.count(by: heard.streaming) ?? 0, cause: cause))
         }
         // [LAW:single-enforcer] What the press heard and never sent is held here, and counted as
-        // its own. A press that heard nothing more leaves the hold's warning on the words it
-        // already holds, which that warning is about.
-        func holdBack(_ rest: Transcript, warning: String) {
+        // its own: at no cursor, or standing where it may be at one already. A press that heard
+        // nothing more leaves the hold's warning on the words it already holds, which that
+        // warning is about.
+        func holdBack(_ rest: Transcript, warning: String, mayHaveLanded: Bool = false) {
             if rest.isBlank { return }
-            heard.streaming.forgot(hold.heldBack(rest, by: heard.streaming, warning: warning))
+            if mayHaveLanded {
+                hold.stand(rest, by: heard.streaming, warning: warning)
+                heard.streaming.stood(rest.words.count)
+            } else {
+                heard.streaming.forgot(hold.heldBack(rest, by: heard.streaming, warning: warning))
+            }
         }
         switch heard.streaming.ending {
         case .released(let press, let keyUp, let delivery):
@@ -1294,30 +1530,41 @@ public final class Dictation {
             case .failure(let failed):
                 // [LAW:no-silent-failure] The decode failed, and what the passes during the hold
                 // read past the commits is held, the words said after them missing.
+                await endComposition(of: heard.streaming)
                 let rest = heard.streaming.rest(of: heard.streaming.reading)
                 holdBack(rest, warning: PressStopped.readingFailed)
                 // The audio is kept whether or not a commit was refused.
                 throw stopped(.reading(keeping(failed.failure), after: unplaced))
             }
+            let rest = heard.streaming.rest(of: transcription.transcript)
+            // The rest goes in over the press's composition, which leaves nothing marked; a rest of
+            // nothing ends it, as any other ending does.
+            let standing = heard.streaming.standing
+            if rest.isBlank { await endComposition(of: heard.streaming) }
             let placing = await Result { () async throws(InsertFailure) in
-                try await place(heard.streaming.rest(of: transcription.transcript), for: heard.streaming, since: .keyUp(keyUp))
+                try await place(rest, showing: rest.isBlank ? nil : standing.map { Executor.Showing(Transcript(words: []), in: $0.composition) },
+                                for: heard.streaming, since: .keyUp(keyUp))
             }
             // An Escape while the rest went in takes it back, and lets go of it if it is held.
             if case .cancelled = heard.streaming.ending { return try await cancel(heard) }
             let placed: Placed
-            do throws(InsertFailure) { placed = try placing.get() } catch { throw stopped(.insert(error)) }
+            do throws(InsertFailure) { placed = try placing.get() } catch {
+                await endComposition(of: heard.streaming)
+                throw stopped(.insert(error))
+            }
             // A rest of nothing leaves what the commits could not place where it was.
             if placed.performed == nil, let unplaced { throw stopped(.insert(unplaced)) }
-            return .session(Session(press: press, transcription: transcription, keyUpToTranscript: decoded.at - keyUp, keyUpDelivery: delivery, displaced: decoded.displaced, performed: heard.streaming.landed.performed, standing: heard.streaming.provenance.standingWords))
+            return .session(Session(press: press, transcription: transcription, keyUpToTranscript: decoded.at - keyUp, keyUpDelivery: delivery, displaced: decoded.displaced, performed: heard.streaming.landed.performed, standing: heard.streaming.standingWords))
         case .usedAsModifier:
             // [LAW:types-are-the-program] The person was typing, so what the microphone heard
             // is not theirs to be shown and not theirs to be warned of: it is dropped, and the
             // report counts it. [LAW:nothing-unseen] A refused commit still names itself, since
             // words it carried are at no cursor whatever the chord turned out to be.
+            await endComposition(of: heard.streaming)
             let dropped = words(past: heard.streaming, in: decoded)
             let discarded = dropped.isBlank ? 0 : dropped.words.count
             if let unplaced { throw stopped(.insert(unplaced)) }
-            return .usedAsModifier(landed: heard.streaming.landed.words, standing: heard.streaming.provenance.standingWords, discarded: discarded)
+            return .usedAsModifier(landed: heard.streaming.landedWords, standing: heard.streaming.standingWords, discarded: discarded)
         case .cancelled:
             // An Escape while the decode was waited on, read before anything of the press is held.
             return try await cancel(heard)
@@ -1325,6 +1572,7 @@ public final class Dictation {
             // What the decode heard past the commits, and what kept it from reading them: a failed
             // decode leaves what the passes during the hold read. Nothing spoken is nothing more
             // to hold rather than a failure.
+            await endComposition(of: heard.streaming)
             let rest = words(past: heard.streaming, in: decoded)
             let unread: (any Accounted)?
             switch decoded.transcription {
@@ -1333,8 +1581,8 @@ public final class Dictation {
                 if case .nothingSpoken? = failed.failure as? TranscriptionFailure { unread = nil } else { unread = keeping(failed.failure) }
             }
             // Words a failed decode leaves are told as missing what was said after them, beside the cut.
-            holdBack(rest, warning: unread == nil ? "\(cut.cause)" : "\(cut.cause) \(PressStopped.readingFailed)")
-            throw stopped(.cut(cut.cause, after: unplaced, unread: unread))
+            holdBack(rest, warning: unread == nil ? "\(cut.cause)" : "\(cut.cause) \(PressStopped.readingFailed)", mayHaveLanded: cut.restMayHaveLanded)
+            throw stopped(.cut(cut.cause, after: cut.restMayHaveLanded ? nil : unplaced, unread: unread))
         }
     }
 }
@@ -1558,6 +1806,25 @@ public struct PressStopped: Accounted {
         return Account(
             facts: "\(counted(landed, "word", "words")) inserted, \(standing) that may have been, \(held) held, before: \(accounts.map(\.facts).joined(separator: "; "))",
             dictated: dictated.isEmpty ? nil : dictated.joined(separator: "; "))
+    }
+}
+
+/// A press that left marked text in the field, which no ending may: the request taking its
+/// composition away failed, or the field still showed it after. What else the press came to,
+/// when it failed, is told after it. [LAW:no-silent-failure]
+public struct PreviewLeftMarked: Accounted {
+    public let app: BundleID
+    /// Why it stays, in counts and a failure's facts: never the words.
+    public let why: String
+    public let then: (any Accounted)?
+
+    public var description: String {
+        "WARNING: Your last dictation left underlined text in \(app.rawValue) (\(why)); select it to keep or delete it."
+            + (then.map { " \(failureLine($0))" } ?? "")
+    }
+
+    public var account: Account {
+        Account(facts: "left marked text in \(app.rawValue): \(why)" + (then.map { "; then: \($0.account.facts)" } ?? ""), dictated: then?.account.dictated)
     }
 }
 

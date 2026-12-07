@@ -38,8 +38,12 @@ public nonisolated struct ControllerRecord: Equatable, Sendable {
         case activatedWithoutUsableClient(holding: String)
         /// `activateServer` past the memory ceiling (IMK rule 7), which takes no client.
         case overMemoryCeiling(Overrun)
-        /// `deactivateServer`.
-        case deactivated(holding: String)
+        /// `deactivateServer`, and what of a composition standing in its client was kept, nil where
+        /// none stood.
+        case deactivated(holding: String, kept: Kept?)
+        /// `commitComposition`: the client asked for its composition committed, and this was kept,
+        /// nil where none of the input method's stood there.
+        case committedComposition(kept: Kept?, holding: String)
     }
 
     /// A steering key and what the gate decided of it.
@@ -73,7 +77,7 @@ nonisolated extension ControllerRecord.Decision {
         case .handedNoEvent: true
         // [LAW:nothing-unseen] An event nothing asked for is said where the log keeps it.
         case .handedNoKey: false
-        case .activated, .activatedWithoutUsableClient, .overMemoryCeiling, .deactivated: false
+        case .activated, .activatedWithoutUsableClient, .overMemoryCeiling, .deactivated, .committedComposition: false
         }
     }
 
@@ -92,8 +96,11 @@ nonisolated extension ControllerRecord.Decision {
             controllerLine(controller: controller, "activated without a usable client", client: holding)
         case let .overMemoryCeiling(overrun):
             controllerLine(controller: controller, "activated over the memory ceiling and took no client: \(overrun)")
-        case let .deactivated(holding):
-            controllerLine(controller: controller, "deactivated", client: holding)
+        case let .deactivated(holding, kept):
+            controllerLine(controller: controller, "deactivated" + (kept.map { ", its composition \($0)" } ?? ""), client: holding)
+        case let .committedComposition(kept, holding):
+            controllerLine(controller: controller, "was asked to commit its composition, "
+                + (kept.map { "\($0)" } ?? "and none of the input method's stood"), client: holding)
         }
     }
 }

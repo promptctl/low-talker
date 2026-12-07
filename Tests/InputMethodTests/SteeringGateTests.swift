@@ -42,7 +42,7 @@ import Testing
         let committer = Committer(bound: Self.farOff, turns: turns) { _ in }
         let order = Log()
         let gate = SteeringGate(turns: turns, ceiling: Self.farOff, asking: FakeApp(owing: { .success(.words) }, settling: {
-            let placed = committer.insert(InsertRequest("the tail", into: .cursorInFront)) { InFront.seen(.success(cursor), in: cursor.application) }
+            let placed = committer.insert(InsertRequest("the tail", into: .cursorInFront), focused: FocusedClient(arrived: { _ in })) { InFront.seen(.success(cursor), in: cursor.application) }
             order.add("the app was answered \(placed.answer)")
             return .success(.landed)
         }))

@@ -31,7 +31,7 @@ import Testing
         #expect(field.text == "🫠 hello")
         #expect(turn.wait(.zero) == .answered(.inserted(characters: 7, into: cursor.application, landed: "🫠 hello", replaced: ""), seen: Self.seenLine))
         let fitted = Commit.Fitted(replaced: "", before: .field, rules: [])
-        guard case .committed(7, cursor.application, .fitted(fitted), _, _, late: false) = did else { Issue.record("\(did)"); return }
+        guard case .committed(7, cursor.application, .fitted(fitted), _, _, _, late: false) = did else { Issue.record("\(did)"); return }
     }
 
     private static let atTheSelection = NSRange(location: NSNotFound, length: 0)
@@ -50,7 +50,7 @@ import Testing
         #expect(field.text == "Dear Sam. Hello there.")
         #expect(turn.wait(.zero) == .answered(.inserted(characters: 13, into: cursor.application, landed: " Hello there.", replaced: ""), seen: Self.seenLine))
         let fitted = Commit.Fitted(replaced: "", before: .field, rules: [.trimmed, .capitalized, .spacedBefore])
-        guard case .committed(13, cursor.application, .fitted(fitted), _, _, late: false) = did else {
+        guard case .committed(13, cursor.application, .fitted(fitted), _, _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
     }
@@ -70,7 +70,7 @@ import Testing
         #expect(field.text == "Call me today, please")
         #expect(turn.wait(.zero) == .answered(.inserted(characters: 5, into: cursor.application, landed: "today", replaced: "tomorrow"), seen: Self.seenLine))
         let fitted = Commit.Fitted(replaced: "tomorrow", before: .field, rules: [.trimmed, .periodDropped])
-        guard case .committed(5, cursor.application, .fitted(fitted), _, _, late: false) = did else {
+        guard case .committed(5, cursor.application, .fitted(fitted), _, _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
     }
@@ -86,7 +86,7 @@ import Testing
         let cursor = try field.cursor()
         let dictation = Turn<InsertRequest>()
         _ = Committer.place(InsertRequest(" today.", into: .cursorInFront), turn: dictation, inFront: { InFront.seen(.success(cursor)) })
-        guard case .answered(.inserted(_, _, let landed?, let replaced?), _) = dictation.wait(.zero) else { Issue.record("not inserted"); return }
+        guard case .answered(.inserted(_, _, let landed?, let replaced?, _), _) = dictation.wait(.zero) else { Issue.record("not inserted"); return }
 
         let takeBack = Turn<InsertRequest>()
         _ = Committer.place(InsertRequest("", into: .app(cursor.application), takeBack: .init(replacing: landed, restoring: replaced)!), turn: takeBack,
@@ -109,7 +109,7 @@ import Testing
         #expect(field.calls.last == .insertText(" hello.", replacementRange: Self.atTheSelection))
         #expect(field.text == "say hello.")
         #expect(turn.wait(.zero) == .answered(.inserted(characters: 7, into: cursor.application, landed: " hello.", replaced: nil), seen: Self.seenLine))
-        guard case .committed(7, cursor.application, .unfitted(.selectionNotFound), _, _, late: false) = did else {
+        guard case .committed(7, cursor.application, .unfitted(.selectionNotFound), _, _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
     }
@@ -128,7 +128,7 @@ import Testing
         #expect(field.calls.last == .insertText(" Earlier words", replacementRange: NSRange(location: 5, length: 23)))
         #expect(field.text == "Done. Earlier words")
         let fitted = Commit.Fitted(replaced: " Earlier words and mine", before: .field, rules: [.trimmed, .capitalized, .spacedBefore])
-        guard case .committed(14, cursor.application, .fitted(fitted), _, _, late: false) = did else {
+        guard case .committed(14, cursor.application, .fitted(fitted), _, _, _, late: false) = did else {
             Issue.record("\(did)"); return
         }
     }
@@ -143,7 +143,7 @@ import Testing
     /// Where the text before a commit's words was taken from, or nil for anything but a commit
     /// into a field that was read.
     private static func before(_ did: InsertRequest.Did) -> Commit.Before? {
-        guard case .committed(_, _, .fitted(let fitted), _, _, _) = did else { return nil }
+        guard case .committed(_, _, .fitted(let fitted), _, _, _, _) = did else { return nil }
         return fitted.before
     }
 
@@ -356,7 +356,7 @@ import Testing
         #expect(answered == .underway(InsertRequest.NotYetTaken(characters: 7, application: cursor.application), seen: Self.seenLine))
         #expect(answered?.answer == .notYetTaken(characters: 7, into: cursor.application))
         #expect(field.text == "🫠 hello")
-        guard case .committed(7, cursor.application, _, _, _, late: true) = did else { Issue.record("\(did)"); return }
+        guard case .committed(7, cursor.application, _, _, _, _, late: true) = did else { Issue.record("\(did)"); return }
     }
 
     /// Through the main queue, as the insert port asks: answered in time, the words land in
@@ -377,7 +377,7 @@ import Testing
         #expect(await field.text == "One two three")
         let said = try ends.said(InsertRequest.self)
         #expect(said.map(\.number) == [1, 2, 3])
-        #expect(said.allSatisfy { if case .committed(_, _, _, _, _, late: false) = $0.did { true } else { false } })
+        #expect(said.allSatisfy { if case .committed(_, _, _, _, _, _, late: false) = $0.did { true } else { false } })
     }
 
     /// Through the main queue while something else holds it - another app's stalled commit, or
@@ -517,12 +517,12 @@ import Testing
     @MainActor
     @Test(arguments: ContractCase.possible.filter { $0.maxLength != nil && $0.profile.access != .none })
     func anOverflowingDictationIsAnsweredInsertedWhateverTheFieldKept(_ statement: ContractCase) async throws {
-        guard case let .insert(words, _) = statement.act else { Issue.record("\(statement) dictates nothing"); return }
+        guard case let .insert(words, _)? = statement.acts.first else { Issue.record("\(statement) dictates nothing"); return }
         let field = statement.fake()
 
         let answer = try await Self.send(InsertRequest(words, into: .cursorInFront), to: field)
 
-        guard case let .inserted(characters, into, landed?, _) = answer else { Issue.record("\(answer)"); return }
+        guard case let .inserted(characters, into, landed?, _, _) = answer else { Issue.record("\(answer)"); return }
         #expect(characters == words.count)
         #expect(landed.count == words.count)
         #expect(into == field.application)
@@ -587,10 +587,10 @@ import Testing
         #expect(line(.refused(.noTextFieldHasFocus, deciding: .microseconds(1500), late: true))
             == main + "refused noClientHasFocus after 1.5 ms deciding, after the port had answered that the input method is busy")
         let fitted = Commit.Fitted(replaced: "hello", before: .run(NSRange(location: 0, length: 3), blanks: 3), rules: [.capitalized, .spacedBefore])
-        #expect(line(.committed(characters: 7, into: "com.apple.TextEdit", placement: .fitted(fitted),
+        #expect(line(.committed(characters: 7, into: "com.apple.TextEdit", placement: .fitted(fitted), marked: nil,
                                 deciding: .milliseconds(2), committing: .milliseconds(12), late: false))
             == main + "2.0 ms deciding, then 12.0 ms committing 7 characters into com.apple.TextEdit in place of 5 characters, fitted: capitalized, space before; the text before it from the input method's run, its 3 units at {0, 3}, 3 of them read blank")
-        #expect(line(.committed(characters: 7, into: "com.apple.TextEdit", placement: .unfitted(.noDocumentAccess),
+        #expect(line(.committed(characters: 7, into: "com.apple.TextEdit", placement: .unfitted(.noDocumentAccess), marked: nil,
                                 deciding: .milliseconds(2), committing: .milliseconds(2950), late: true))
             == main + "2.0 ms deciding, then 2950.0 ms committing 7 characters into com.apple.TextEdit, unfitted, because it gives no document access, finishing after the port had answered that they were not yet taken")
     }
