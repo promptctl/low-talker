@@ -52,8 +52,8 @@ public struct ParakeetTranscriber: Transcriber {
         let terms: [SpelledTerm]
         do throws(VocabularyError) { terms = try reader.tokenizer.terms(vocabulary) } catch { throw .vocabulary(error) }
         let reader = reader
-        return PromptedHearing(followed: 0, margin: ParakeetReader.margin, context: ParakeetReader.context, turns: turns, caller: caller) { pass async throws(TranscriptionFailure) in
-            try reader.read(pass, hearing: terms)
+        return PromptedHearing(followed: 0, start: Hearing(margin: ParakeetReader.margin, context: ParakeetReader.context), turns: turns, caller: caller) { speech, hearing async throws(TranscriptionFailure) in
+            try await hearing.reading(speech) { pass throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
         }
     }
 }

@@ -58,15 +58,15 @@ public struct WhisperKitTranscriber: Transcriber {
         turns: EngineTurns,
         caller: EngineTurns.Caller,
         decode: @escaping @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word]
-    ) async throws(TranscriptionFailure) -> PromptedHearing {
+    ) async throws(TranscriptionFailure) -> PromptedHearing<Hearing> {
         let prompt = try await turns.decode(as: caller) { () throws(TranscriptionFailure) in
             do throws(VocabularyError) { return try prompts.prompt(for: vocabulary, following: following) } catch { throw .vocabulary(error) }
         }
-        // [LAW:composability] The passes are Hearing's to run; this engine is one decode of what a
+        // [LAW:composability] The passes are Hearing's to keep; this engine is one decode of what a
         // pass asks for, and its floor and prefix length are the facts it hands over.
         let tokens = prompt.tokens
-        return PromptedHearing(followed: prompt.followed, margin: Pipeline.margin, context: Pipeline.contextWords, turns: turns, caller: caller) { pass async throws(TranscriptionFailure) in
-            try await decode(pass, tokens)
+        return PromptedHearing(followed: prompt.followed, start: Hearing(margin: Pipeline.margin, context: Pipeline.contextWords), turns: turns, caller: caller) { speech, hearing async throws(TranscriptionFailure) in
+            try await hearing.reading(speech) { pass async throws(TranscriptionFailure) in try await decode(pass, tokens) }
         }
     }
 

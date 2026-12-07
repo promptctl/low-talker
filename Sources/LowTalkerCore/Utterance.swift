@@ -261,17 +261,25 @@ actor Utterance {
         spoken.map { $0 + Self.hangover } ?? 0
     }
 
-    /// The speech so far, once it runs to more than `count` samples or the
-    /// utterance has ended, whichever comes first, how many of its samples arrived
-    /// before the silence standing in for the rest of the hangover, and where it lies
-    /// in the audio appended. [LAW:one-source-of-truth] The timeline comes with the
+    /// The speech so far as one pass is handed it: the samples, how many of them arrived before
+    /// the silence standing in for the rest of the hangover, whether nothing more will, and where
+    /// they lie in the audio appended. [LAW:one-source-of-truth] The timeline comes with the
     /// samples it places, so words are never timed by a timeline other than their audio's.
-    func audio(beyond count: Int) async -> (samples: [Float], arrived: Int, ended: Bool, timeline: Timeline) {
+    struct Speech: Sendable {
+        let samples: [Float]
+        let arrived: Int
+        let ended: Bool
+        let timeline: Timeline
+    }
+
+    /// The speech so far, once it runs to more than `count` samples or the utterance has ended,
+    /// whichever comes first.
+    func audio(beyond count: Int) async -> Speech {
         while speechCount <= count && !ended {
             await withCheckedContinuation { waiting.append($0) }
         }
         let arrived = min(speechCount, samples.count)
-        return (Array(samples.prefix(arrived)) + Array(repeating: 0, count: speechCount - arrived), arrived, ended, timeline)
+        return Speech(samples: Array(samples.prefix(arrived)) + Array(repeating: 0, count: speechCount - arrived), arrived: arrived, ended: ended, timeline: timeline)
     }
 
     private func wake() {

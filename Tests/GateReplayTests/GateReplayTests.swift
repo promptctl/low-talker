@@ -81,7 +81,8 @@ struct Case: Sendable {
             await utterance.append(clip)
         }
         await utterance.end()
-        let (handed, arrived, _, timeline) = await utterance.audio(beyond: 0)
+        let speech = await utterance.audio(beyond: 0)
+        let (handed, arrived, timeline) = (speech.samples, speech.arrived, speech.timeline)
         var hash: UInt64 = 0xCBF2_9CE4_8422_2325
         for sample in handed {
             hash = (hash ^ UInt64(sample.bitPattern)) &* 0x100_0000_01B3
