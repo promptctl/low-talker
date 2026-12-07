@@ -41,7 +41,7 @@ compile_model("cond_prefill", dict(state, conditioning=(1, 256, 1024), valid_len
 compile_model("flowlm_step", dict(state, sequence=(1, 1, 32), bos_emb=(32,)),
               lambda x: updated(x, [425, 811, 1197, 1583, 1969, 2355], 1.) +
               [mb.tile(x=mb.reshape(x=x["bos_emb"], shape=[1, 1, 32]), reps=[1, 1, 32], name="input"),
-               mb.reshape(x=x["position0"], shape=[1, 1, 1], name="var_2384")])
+               mb.reshape(x=mb.reduce_mean(x=x["bos_emb"]), shape=[1, 1, 1], name="var_2384")])
 compile_model("flow_decoder_fused", {"transformer_out": (1, 1024), "latent_init": (1, 32)},
               lambda x: [mb.identity(x=x["latent_init"], name="latent_final")])
 
@@ -83,7 +83,7 @@ def field(number, value):
     return varint(number * 8 + 2) + varint(len(value)) + value
 
 
-pieces = [(f"<0x{i:02X}>", 6) for i in range(256)] + [(p, 1) for p in ("▁", "▁Hello", "▁world", ".")]
+pieces = [(f"<0x{i:02X}>", 6) for i in range(256)] + [(p, 1) for p in ("▁", "▁Hello", "▁world", ".", "é")]
 model = b"".join(field(1, field(1, word.encode()) + b"\x15" + struct.pack("<f", -1.) + b"\x18" + varint(kind))
                  for word, kind in pieces)
 (out / "tokenizer.model").write_bytes(model)

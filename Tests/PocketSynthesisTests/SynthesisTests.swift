@@ -7,7 +7,7 @@ import Testing
 
 private let fixtures = Bundle.module.resourceURL!.appending(path: "Fixtures")
 
-private func stubSynthesizer() throws -> PocketSynthesizer {
+private func stubSynthesizer(eosLogit: Float = 0) throws -> PocketSynthesizer {
     let fm = FileManager.default
     let folder = fm.temporaryDirectory.appending(path: UUID().uuidString)
     let constants = folder.appending(path: "constants_bin")
@@ -21,7 +21,7 @@ private func stubSynthesizer() throws -> PocketSynthesizer {
     try vocabulary.write(to: constants.appending(path: "tokenizer.model"))
     let count = try Tokenizer(model: vocabulary).count
     try Data(count: (count + 1) * 1024 * 4).write(to: constants.appending(path: "text_embed_table.bin"))
-    try Data(count: 32 * 4).write(to: constants.appending(path: "bos_emb.bin"))
+    try Array(repeating: eosLogit, count: 32).withUnsafeBytes { try Data($0).write(to: constants.appending(path: "bos_emb.bin")) }
     try Data(#"{"default_temperature":0.3}"#.utf8).write(to: folder.appending(path: "manifest.json"))
     return try PocketSynthesizer(folder: folder)
 }
@@ -30,6 +30,8 @@ private func stubSynthesizer() throws -> PocketSynthesizer {
     @Test func vocabularyIDsAndFallbackFollowModelOrder() throws {
         let tokenizer = try Tokenizer(model: Data(contentsOf: fixtures.appending(path: "tokenizer.model")))
         #expect(tokenizer.encode("Hello world.") == [257, 258, 259])
+        #expect(tokenizer.encode("é") == [256, 260])
+        #expect(tokenizer.encode("e\u{301}") == [256, 101, 204, 129])
         #expect(tokenizer.encode("🎙") == [256] + Array("🎙".utf8).map(Int.init))
         #expect(throws: (any Error).self) { try Tokenizer(model: Data([10, 127])) }
         #expect(throws: (any Error).self) { try VoiceCache(VoiceConditioning(snapshot: Data(repeating: 255, count: 8))) }
@@ -49,6 +51,18 @@ private func stubSynthesizer() throws -> PocketSynthesizer {
         #expect(spans.joined().filter { !$0.isWhitespace } == text.filter { !$0.isWhitespace })
     }
 
+    @Test func aLongRunOfLayoutWhitespaceDoesNotDelaySpeech() throws {
+        var parts = SpeechChunks("Read" + String(repeating: " ", count: 100_000) + "this.")
+        var probes = 0
+        let chunk = try #require(parts.next { text in
+            probes += 1
+            return Array(text.utf8).map(Int.init)
+        })
+        #expect(probes < 12)
+        #expect(chunk.range == NSRange(location: 0, length: 100_009))
+        #expect(chunk.tokens == Array("Read this.".utf8).map(Int.init))
+    }
+
     @Test func noiseAndEndOfSpeechAreReproducible() {
         var a = Noise(state: 6, temperature: 0.3), b = a
         let first = a.latent()
@@ -63,10 +77,23 @@ private func stubSynthesizer() throws -> PocketSynthesizer {
         #expect(decisions == Array(repeating: false, count: 10) + [true])
     }
 
+    @Test func aChunkWithoutAnEndSignalReportsTruncation() async throws {
+        let synth = try stubSynthesizer(eosLogit: -8)
+        let voice = try VoiceConditioning(snapshot: Data(contentsOf: fixtures.appending(path: "stub.safetensors")))
+        await #expect(throws: PackError.self) {
+            try await synth.synthesize("Hello.", voice: voice, seed: 1) { _ in }
+        }
+    }
+
     @Test(arguments: [false, true])
     func streamingContract(stub: Bool) async throws {
         let synth: any Synthesizer = stub ? try stubSynthesizer() : FakeSynthesizer(frames: 11)
         let voice = try VoiceConditioning(snapshot: Data(contentsOf: fixtures.appending(path: "stub.safetensors")))
+        for silence in ["", " \n"] {
+            try await synth.synthesize(silence, voice: voice, seed: 9) { _ in
+                Issue.record("Empty requests must complete without producing audio")
+            }
+        }
         let text = "Hello world."
         let result = Mutex<[Float]>([])
         try await synth.synthesize(text, voice: voice, seed: 9) { frame in

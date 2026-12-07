@@ -16,7 +16,7 @@ struct Tokenizer {
         let id: Int
         let score: Float
     }
-    private let pieces: [String: Piece]
+    private let pieces: [[Unicode.Scalar]: Piece]
     private let maxLength: Int
     private let bytes: [UInt8: Int]
     private let unknownScore: Float
@@ -24,7 +24,7 @@ struct Tokenizer {
 
     init(model: Data) throws {
         var model = Proto(data: model)
-        var normal: [String: Piece] = [:], bytes: [UInt8: Int] = [:]
+        var normal: [[Unicode.Scalar]: Piece] = [:], bytes: [UInt8: Int] = [:]
         var count = 0
         while let field = try model.next() {
             guard case .bytes(1, let record) = field else { continue }
@@ -40,7 +40,7 @@ struct Tokenizer {
             }
             guard let text, !text.isEmpty, score.isFinite else { throw PackError.invalid("invalid tokenizer piece") }
             switch kind {
-            case 1: normal[text] = Piece(id: count, score: score)
+            case 1: normal[Array(text.unicodeScalars)] = Piece(id: count, score: score)
             case 6:
                 guard text.count == 6, text.hasPrefix("<0x"), text.last == ">",
                       let byte = UInt8(text.dropFirst(3).dropLast(), radix: 16) else { throw PackError.invalid("invalid byte token") }
@@ -50,7 +50,7 @@ struct Tokenizer {
             count += 1
         }
         guard bytes.count == 256, let lowest = normal.values.map(\.score).min(),
-              let maxLength = normal.keys.map({ $0.unicodeScalars.count }).max() else {
+              let maxLength = normal.keys.map(\.count).max() else {
             throw PackError.invalid("incomplete unigram vocabulary")
         }
         self.count = count
@@ -68,10 +68,10 @@ struct Tokenizer {
         var ids = Array(repeating: -1, count: scores.count)
         scores[0] = 0
         for start in scalars.indices {
-            var spelling = ""
+            var spelling: [Unicode.Scalar] = []
             var hasSingle = false
             for end in (start + 1)...min(start + maxLength, scalars.count) {
-                spelling.unicodeScalars.append(scalars[end - 1])
+                spelling.append(scalars[end - 1])
                 guard let piece = pieces[spelling] else { continue }
                 if end == start + 1 { hasSingle = true }
                 let score = scores[start] + piece.score

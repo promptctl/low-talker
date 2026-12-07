@@ -10,7 +10,7 @@ struct SpeechChunk {
 }
 
 /// Only tokenize the chunk the synthesizer is about to speak. Stop looking
-/// ahead at a fixed number of scalars even for a paragraph without whitespace.
+/// ahead when the normalized sentence reaches the model’s token budget.
 struct SpeechChunks {
     private let text: String
     private var sentences: IndexingIterator<[Range<String.Index>]>
@@ -28,35 +28,36 @@ struct SpeechChunks {
         while let span = remainder ?? sentences.next() {
             remainder = nil
             guard let start = scalars[span].firstIndex(where: { !$0.properties.isWhitespace }) else { continue }
-            var best = start
-            var bestTokens: [Int] = []
             var end = start
-            // Probe in blocks. A single scalar is at most four fallback bytes.
+            var best = start, split: String.Index?
+            var bestTokens: [Int] = [], splitTokens: [Int] = []
+            var normalized = ""
             while end < span.upperBound {
-                let next = scalars.index(end, offsetBy: 32, limitedBy: span.upperBound) ?? span.upperBound
-                let candidate = encode(Self.prepared(String(text[start..<next])))
-                if candidate.count <= 50 {
-                    best = next
-                    bestTokens = candidate
-                    end = next
+                let scalar = scalars[end]
+                if scalar.properties.isWhitespace {
+                    // Keep the source offset, but visit a long run of layout
+                    // whitespace only once, regardless of how many tokens fit.
+                    split = best
+                    splitTokens = bestTokens
+                    repeat { end = scalars.index(after: end) }
+                    while end < span.upperBound && scalars[end].properties.isWhitespace
+                    normalized.append(" ")
                     continue
                 }
-                while end < next {
-                    end = scalars.index(after: end)
-                    let shorter = encode(Self.prepared(String(text[start..<end])))
-                    if shorter.count > 50 { break }
-                    best = end
-                    bestTokens = shorter
+                end = scalars.index(after: end)
+                normalized.unicodeScalars.append(scalar)
+                let tokens = encode(Self.prepared(normalized))
+                if tokens.count > 50 {
+                    if let split, split > start {
+                        best = split
+                        bestTokens = splitTokens
+                    }
+                    break
                 }
-                break
+                best = end
+                bestTokens = tokens
             }
-            if best < span.upperBound {
-                if let space = scalars[start..<best].lastIndex(where: { $0.properties.isWhitespace }), space > start {
-                    best = space
-                    bestTokens = encode(Self.prepared(String(text[start..<best])))
-                }
-                remainder = best..<span.upperBound
-            }
+            if best < span.upperBound { remainder = best..<span.upperBound }
             let words = text[start..<best].split(whereSeparator: \.isWhitespace)
             return SpeechChunk(range: NSRange(start..<best, in: text), tokens: bestTokens,
                                trailingFrames: words.count <= 4 ? 5 : 3)
@@ -103,6 +104,7 @@ struct Noise {
 struct EndOfSpeech {
     let trailingFrames: Int
     private var deadline: Int?
+    var heardEnd: Bool { deadline != nil }
 
     init(trailingFrames: Int) { self.trailingFrames = trailingFrames }
 

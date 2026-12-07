@@ -24,8 +24,10 @@ program(1.0)
             tensor<fp32, [1, 1, 32]> reshape_0 = reshape(shape = reshape_0_shape_0, x = bos_emb)[name = tensor<string, []>("reshape_0")];
             tensor<int32, [3]> input_reps_0 = const()[name = tensor<string, []>("input_reps_0"), val = tensor<int32, [3]>([1, 1, 32])];
             tensor<fp32, [1, 1, 1024]> input = tile(reps = input_reps_0, x = reshape_0)[name = tensor<string, []>("input")];
+            tensor<bool, []> reduce_mean_0_keep_dims_0 = const()[name = tensor<string, []>("reduce_mean_0_keep_dims_0"), val = tensor<bool, []>(false)];
+            tensor<fp32, []> reduce_mean_0 = reduce_mean(keep_dims = reduce_mean_0_keep_dims_0, x = bos_emb)[name = tensor<string, []>("reduce_mean_0")];
             tensor<int32, [3]> var_2384_shape_0 = const()[name = tensor<string, []>("var_2384_shape_0"), val = tensor<int32, [3]>([1, 1, 1])];
-            tensor<fp32, [1, 1, 1]> var_2384 = reshape(shape = var_2384_shape_0, x = position0)[name = tensor<string, []>("var_2384")];
+            tensor<fp32, [1, 1, 1]> var_2384 = reshape(shape = var_2384_shape_0, x = reduce_mean_0)[name = tensor<string, []>("var_2384")];
             tensor<fp32, [1, 1, 32]> sequence_tmp = identity(x = sequence)[name = tensor<string, []>("sequence_tmp")];
         } -> (new_cache_1_internal_tensor_assign_2, new_cache_3_internal_tensor_assign_2, new_cache_5_internal_tensor_assign_2, new_cache_7_internal_tensor_assign_2, new_cache_9_internal_tensor_assign_2, new_cache_internal_tensor_assign_2, var_425, var_811, var_1197, var_1583, var_1969, var_2355, input, var_2384);
 }

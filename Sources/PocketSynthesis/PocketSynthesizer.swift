@@ -109,6 +109,7 @@ public actor PocketSynthesizer: Synthesizer {
                 guard samples.allSatisfy(\.isFinite) else { throw PackError.invalid("decoder produced non-finite audio") }
                 try await emit(SpeechFrame(samples: samples, range: chunk.range))
             }
+            guard eos.heardEnd else { throw PackError.invalid("FlowLM reached the frame limit without an end-of-speech signal") }
         }
     }
 
