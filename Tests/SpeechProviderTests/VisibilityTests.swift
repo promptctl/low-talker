@@ -1,8 +1,31 @@
 import Foundation
-import SpeechProvider
+@testable import SpeechProvider
 import SpeechSynthesis
 import Synchronization
 import Testing
+
+@Test func sharedFileCarriesTheHostSelectionAcrossIsolatedPreferenceDomains() throws {
+    let hostDomain = "lowtalker-test-" + UUID().uuidString
+    let providerDomain = "lowtalker-test-" + UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: hostDomain) }
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let old = SystemVoiceSelection(domain: hostDomain, changed: {})
+    try old.set("vera", visible: true, default: "charles")
+    let host = SystemVoiceSelection(domain: hostDomain, sharedFile: { file }, changed: {})
+    let provider = SystemVoiceSelection(domain: providerDomain, sharedFile: { file }, changed: {})
+
+    try host.setEnabled(false)
+    #expect(try !provider.isEnabled())
+    #expect(try provider.selected(default: "charles") == ["charles", "vera"])
+    try host.set("charles", visible: false, default: "charles")
+    try host.set("vera", visible: false, default: "charles")
+    try host.setEnabled(true)
+    #expect(try provider.isEnabled())
+    #expect(try provider.selected(default: "charles").isEmpty)
+    try Data([0xff]).write(to: file)
+    #expect(throws: (any Error).self) { try provider.selected(default: "charles") }
+}
 
 @Test func appAndProviderAgreeOnSelectedVoicesAcrossLaunchesAndCatalogUpdates() throws {
     let domain = "lowtalker-test-" + UUID().uuidString
