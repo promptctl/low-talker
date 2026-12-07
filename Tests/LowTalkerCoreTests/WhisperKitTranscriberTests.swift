@@ -1,4 +1,6 @@
+import Foundation
 @testable import LowTalkerCore
+import Synchronization
 import Testing
 import WhisperKit
 
@@ -120,5 +122,38 @@ import WhisperKit
         let vocabulary = Vocabulary([try Vocabulary.Term("Brynleigh"), try Vocabulary.Term("Fryslie"), try Vocabulary.Term("pull request")])
         #expect(vocabulary.whisperPrompt == " Brynleigh Fryslie pull request")
         #expect(Vocabulary.empty.whisperPrompt == "")
+    }
+
+    /// Every pass of Whisper's hearing is told the vocabulary, then the last words of the text the
+    /// press follows, and the engine says it follows what it told. Driven with a decode of the
+    /// test's own, so no weights are needed.
+    @Test func everyPassIsToldTheVocabularyThenTheTextFollowed() async throws {
+        let vocabulary = Vocabulary([try Vocabulary.Term("Kubernetes")])
+        let following = "Thanks for the notes, and"
+        let told = Mutex<[[Int]]>([])
+        let prompted = try await WhisperKitTranscriber.prompted(expecting: vocabulary, following: following, prompts: .countingWords(), turns: EngineTurns(), caller: .dictation) { _, prompt in
+            told.withLock { $0.append(prompt) }
+            return []
+        }
+        _ = try? await prompted.transcribe(AudioClip.tone(16_000).streamed, partial: { _ in })
+        let passes = told.withLock { $0 }
+        #expect(!passes.isEmpty)
+        #expect(passes.allSatisfy { $0 == "Kubernetes Thanks for the notes, and".split(separator: " ").map(PromptEncoder.token) })
+        #expect(prompted.followed == following.count)
+    }
+
+    /// A vocabulary the engine cannot carry is refused before it is told anything, so no pass runs.
+    @Test func aRefusedVocabularyIsToldNothing() async throws {
+        let vocabulary = Vocabulary([try Vocabulary.Term("Brynleigh"), try Vocabulary.Term("Fryslie")])
+        let prompted = await Result { () async throws(TranscriptionFailure) in
+            try await WhisperKitTranscriber.prompted(expecting: vocabulary, following: "Thanks", prompts: .countingWords(limit: 1), turns: EngineTurns(), caller: .dictation) { _, _ in
+                Issue.record("a pass ran under a refused vocabulary")
+                return []
+            }
+        }
+        guard case .failure(.vocabulary(.tooLong(tokens: 2, limit: 1))) = prompted else {
+            Issue.record("the refused vocabulary was told as \(prompted)")
+            return
+        }
     }
 }

@@ -7,22 +7,38 @@ import Security
 import TestProbes
 import Testing
 
-/// The real port, answering as the input method would and admitting this process, on a
-/// queue of its own.
+/// The real port, answering as this build's input method would, on `queue`: admitting `senders`,
+/// saying `build` to a greeting, telling `told` what nobody asked of it, and answering a read with
+/// `textBefore` and an insert with `answer`. A case names the parts it is about and takes the rest;
+/// one playing an earlier build or a broken end hands the port its own raw handler instead.
 ///
 /// A queue and not the test's own thread, because the real port lives across a process
 /// boundary and a port serviced by the sender's own thread cannot show what that costs: a
 /// handler that takes too long would hold the very thread that is supposed to notice it
 /// took too long, and the timeout under test could never fire. [LAW:behavior-not-structure]
-func hostInsertion(name: String, answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer) throws -> InsertionPort {
-    try InsertionPort(
-        portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name),
-        told: { Issue.record("the port was told \($0)") }, answer: answer)
+func hostInsertion(
+    name: String, senders: PeerIdentity, build: Build? = aBuild, queue: DispatchQueue,
+    told: @escaping @Sendable (InsertionPort.Event) -> Void = { Issue.record("the port was told \($0)") },
+    textBefore: @escaping @Sendable () -> TextBefore = unasked,
+    answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer
+) throws -> InsertionPort {
+    try InsertionPort(portName: name, senders: senders, build: build, queue: queue, told: told, textBefore: textBefore, answer: answer)
 }
 
-/// The app's end, believing only this process.
+/// The port as most cases host it: admitting this process, on a queue named for it.
+func hostInsertion(name: String, textBefore: @escaping @Sendable () -> TextBefore = unasked, answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer) throws -> InsertionPort {
+    try hostInsertion(name: name, senders: try OwnProcess.identity(), queue: DispatchQueue(label: name), textBefore: textBefore, answer: answer)
+}
+
+/// A port's answer to the text before the cursor, which a case that never asks for it fails on.
+let unasked: @Sendable () -> TextBefore = {
+    Issue.record("the port was asked for the text before the cursor")
+    return .refused(.noTextFieldHasFocus)
+}
+
+/// The app's end, believing only this process, its reads given the same budget as its inserts.
 func inserter(_ name: String, timeout: Duration = aBudgetTheRunnerCannotSpend) throws -> InputMethodInserter {
-    InputMethodInserter(portName: name, timeout: timeout, answerer: .success(try OwnProcess.identity()))
+    InputMethodInserter(portName: name, timeout: timeout, reading: timeout, answerer: .success(try OwnProcess.identity()))
 }
 
 /// The build the suite plays on both ends. Any values at all: no case here turns on which

@@ -10,20 +10,33 @@ import GrammaticalNumber
 /// holds "still loading" as its own state until the initializer returns; here, a
 /// value in hand is the proof the model is resident.
 public protocol Transcriber: Sendable {
+    /// The engine told what an utterance holds before it hears any of it: `vocabulary`, what the
+    /// speaker is expected to say beyond ordinary speech, so the mode that started the utterance
+    /// biases every reading of it; then as much of `following`, the text the utterance continues,
+    /// as this engine tells every pass, so the reading carries on its sentence and its style.
+    /// Refused `.vocabulary`, with no audio taken, when the engine cannot be told the vocabulary.
+    ///
+    /// [LAW:one-source-of-truth] Made once, before any audio: what every pass is told and how much
+    /// of the text that is are one value, readable however the hearing ends.
+    func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted
+}
+
+/// An engine told its prompt, ready for the utterance's audio.
+public protocol Prompted: Sendable {
+    /// The characters of the text followed that every pass is told, counted from the first word
+    /// told to the text's end: none from an engine that takes no prompt.
+    var followed: Int { get }
+
     /// Hears an utterance while it is being spoken. `audio` is the utterance's clips
     /// in the order they were captured, ending when the key comes up; the engine
     /// decodes as they arrive and tells `partial` what it has heard so far, so a HUD
     /// can show text before the key is released. The transcription returned once
-    /// `audio` ends is the final one: its transcript replaces every partial. `vocabulary` is
-    /// what the speaker is expected to say beyond ordinary speech, told to the
-    /// engine before it hears anything, so the mode that started the utterance
-    /// biases every reading of it.
+    /// `audio` ends is the final one: its transcript replaces every partial.
     ///
     /// [LAW:types-are-the-program] One final and any number of partials: the final
     /// is the return value, so a caller cannot miss it or receive two.
     func transcribe(
         _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
-        expecting vocabulary: Vocabulary,
         partial: @escaping @Sendable (Partial) -> Void
     ) async throws(TranscriptionFailure) -> Transcription
 }
@@ -128,6 +141,16 @@ public enum Unreadable: Error, CustomStringConvertible {
 }
 
 extension Transcriber {
+    /// An utterance that follows no text, as every caller but a press hears one: the server, the
+    /// bench, and speech kept for whichever cursor comes next have no field to follow.
+    public func transcribe(
+        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
+        expecting vocabulary: Vocabulary,
+        partial: @escaping @Sendable (Partial) -> Void
+    ) async throws(TranscriptionFailure) -> Transcription {
+        try await prompted(expecting: vocabulary, following: "").transcribe(audio, partial: partial)
+    }
+
     /// A clip heard all at once: an utterance whose whole audio arrives with the
     /// key-up, so there is nothing to hear early and no partial to show, unless the
     /// caller asks to be told what the passes before the last failed to read.

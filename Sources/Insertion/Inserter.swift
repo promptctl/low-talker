@@ -31,31 +31,34 @@ public extension Inserter {
         try insert(InsertRequest(text, into: destination))
     }
 
-    /// The same round trip asked for from inside a task, which is where the app asks from.
-    ///
-    /// The blocking call goes onto a thread of its own and the caller suspends, so nothing
-    /// holds a cooperative thread or the main one for the length of the timeout - which is
-    /// the obligation stated above, kept here once rather than by every caller that has to
-    /// remember it. [LAW:single-enforcer]
+    /// The same round trip asked for from inside a task, which is where the app asks from,
+    /// through `blocking`, so the obligation stated above is kept once rather than by every
+    /// caller that has to remember it.
     ///
     /// The `insert` inside is the blocking one: that closure is not async, so the overload
     /// it names is the protocol's own. An async caller writing `try await insert(request)` gets
     /// this; there is no spelling of the call that is both awaited and blocking.
     /// [LAW:no-ambient-temporal-coupling]
-    ///
-    /// **Not cancellable**, deliberately. A round trip already on the wire is a commit that
-    /// may already have happened, so resuming a cancelled caller early would tell it the
-    /// words did not land when they may have - the one conflation this module exists to
-    /// prevent. What bounds the wait is the timeout, which is also the bound the answer
-    /// names. [LAW:no-silent-failure]
     func insert(_ request: InsertRequest) async throws(InsertFailure) -> Inserted {
-        try await withCheckedContinuation { continuation in
-            Thread { continuation.resume(returning: Result { () throws(InsertFailure) in try insert(request) }) }.start()
-        }.get()
+        try await blocking { Result { () throws(InsertFailure) in try insert(request) } }.get()
     }
 
     func insert(_ text: String, into destination: Destination) async throws(InsertFailure) -> Inserted {
         try await insert(InsertRequest(text, into: destination))
+    }
+}
+
+/// `call`, which blocks, on a thread of its own while the caller suspends, so nothing holds a
+/// cooperative thread or the main one for as long as it blocks. [LAW:single-enforcer] The one way
+/// a round trip on the insert port is awaited, an insert's or a read's.
+///
+/// **Not cancellable**, deliberately. A round trip already on the wire is a commit that may
+/// already have happened, so resuming a cancelled caller early would tell it the words did not
+/// land when they may have - the one conflation this module exists to prevent. What bounds the
+/// wait is the call's own timeout, which is also the bound its answer names. [LAW:no-silent-failure]
+func blocking<T: Sendable>(_ call: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        Thread { continuation.resume(returning: call()) }.start()
     }
 }
 
@@ -81,9 +84,11 @@ public extension Inserter {
 /// Nothing is retried. An input method that did not answer is one whose state nobody here
 /// knows - it may have inserted the words and died before replying - and sending again
 /// would be the one way to type the same sentence twice.
-public struct InputMethodInserter: Inserter {
+public struct InputMethodInserter: Inserter, TextBeforeReader {
     private let portName: String
     private let timeout: Duration
+    /// What a read of the text before the cursor is given, split across its send and its receive.
+    private let reading: Duration
     /// Who may answer. A failure to write the requirement is kept and thrown by every
     /// insert, so a build that cannot say who its input method is says so on each press
     /// rather than inserting through whoever answers. [LAW:no-silent-failure]
@@ -94,9 +99,15 @@ public struct InputMethodInserter: Inserter {
     /// app arrives before this end stops listening; `CommitterTests` holds the two apart.
     public static let standardTimeout = Duration.seconds(5)
 
+    /// What the app gives a read of the text before the cursor. A press's first pass waits on it,
+    /// so it is short. The input method's own bound on the main actor sits beneath its receive
+    /// half, so a busy input method answers by name before this end stops listening;
+    /// `CommitterTests` holds the two apart.
+    public static let standardReadTimeout = Duration.milliseconds(250)
+
     /// Onto the input method's own insert port, answered only by a process signed like this
     /// one under the input method's identifier.
-    public init(timeout: Duration = standardTimeout) async {
+    public init(timeout: Duration = standardTimeout, reading: Duration = standardReadTimeout) async {
         // The identity is read once here and kept; a failure to read it is kept too and thrown
         // by every insert (see `answerer`). `signedLikeThisProcess` runs the read off the
         // caller's actor, which is why this init is async. [LAW:single-enforcer]
@@ -104,15 +115,31 @@ public struct InputMethodInserter: Inserter {
         do throws(PeerIdentity.Unreadable) {
             answerer = .success(try await .signedLikeThisProcess(identifier: AppIdentity.inputMethodBundleIdentifier))
         } catch { answerer = .failure(error) }
-        self.init(portName: AppIdentity.inputMethodPortName, timeout: timeout, answerer: answerer)
+        self.init(portName: AppIdentity.inputMethodPortName, timeout: timeout, reading: reading, answerer: answerer)
     }
 
     /// Onto a port and an answerer someone else named, which is how a test puts its own port
     /// on the far end without installing an input method. [LAW:decomposition]
-    package init(portName: String, timeout: Duration, answerer: Result<PeerIdentity, PeerIdentity.Unreadable>) {
+    package init(portName: String, timeout: Duration, reading: Duration = standardReadTimeout, answerer: Result<PeerIdentity, PeerIdentity.Unreadable>) {
         self.portName = portName
         self.timeout = timeout
+        self.reading = reading
         self.answerer = answerer
+    }
+
+    /// One round trip, no greeting: the asking carries nothing for whoever holds the name to hear,
+    /// and only the input method's answer is believed, as every exchange checks it. The input
+    /// method admits only this installation's app before it reads the field.
+    public func textBefore() -> Result<String, NoTextBefore> {
+        let answerer: PeerIdentity
+        do throws(PeerIdentity.Unreadable) { answerer = try self.answerer.get() } catch { return .failure(.answererUnreadable(error)) }
+        do throws(WireFailure) {
+            let said = try Exchange(portName: portName, answerer: answerer).roundTrip(Data(), id: Wire.textBefore, within: reading / 2)
+            guard let answer = Wire.textBefore(of: said) else {
+                return .failure(unread(said, refused: NoTextBefore.refusedForAnUnknownReason, unanswered: NoTextBefore.unreachable))
+            }
+            return answer.outcome
+        } catch { return .failure(.unreachable(error)) }
     }
 
     public func insert(_ request: InsertRequest) throws(InsertFailure) -> Inserted {
@@ -126,7 +153,9 @@ public struct InputMethodInserter: Inserter {
         }
         try greet(through: exchange)
         let data = try say(Wire.request(request), id: Wire.insert, through: exchange, at: .words)
-        guard let answer = Wire.answer(of: data) else { throw unread(data, at: .words) }
+        guard let answer = Wire.answer(of: data) else {
+            throw unread(data, refused: InsertFailure.refusedForAnUnknownReason) { .unreachable(Unreachable($0, at: .words)) }
+        }
         return try answer.outcome(of: request)
     }
 
@@ -142,7 +171,7 @@ public struct InputMethodInserter: Inserter {
         switch Wire.greeting(of: said) {
         case .admitted?: return
         case .refused(let refusal)?: throw .refused(refusal)
-        case nil: throw unread(said, at: .greeting)
+        case nil: throw unread(said, refused: InsertFailure.refusedForAnUnknownReason) { .unreachable(Unreachable($0, at: .greeting)) }
         }
     }
 
@@ -154,11 +183,11 @@ public struct InputMethodInserter: Inserter {
         }
     }
 
-    /// What an answer this build could not read says: a refusal for a reason only another
-    /// build names, which commits nothing, or no answer at all. [LAW:single-enforcer] The one
-    /// reading of unread bytes, for the greeting and the words alike.
-    private func unread(_ data: Data, at step: Unreachable.Step) -> InsertFailure {
-        Wire.refusalReason(of: data).map(InsertFailure.refusedForAnUnknownReason)
-            ?? .unreachable(Unreachable(.notReadable(port: portName, bytes: data.count), at: step))
+    /// What an answer this build could not read says: a refusal for a reason only another build
+    /// names, which changes nothing, or no answer at all, each as the asking's own failure.
+    /// [LAW:single-enforcer] The one reading of unread bytes, for the greeting, the words and a
+    /// read alike.
+    private func unread<Failure>(_ data: Data, refused: (String) -> Failure, unanswered: (WireFailure) -> Failure) -> Failure {
+        Wire.refusalReason(of: data).map(refused) ?? unanswered(.notReadable(port: portName, bytes: data.count))
     }
 }

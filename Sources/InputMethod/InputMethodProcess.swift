@@ -57,7 +57,7 @@ public nonisolated struct InputMethodProcess: Sendable {
     /// on the main actor lets the commit it waits for run. Both are made here, of the parts handed
     /// in, so no assembly can give them others. [LAW:single-enforcer]
     init(readings: Readings, notices: Notices, gate: SteeringGate, beep: @escaping @MainActor @Sendable () -> Void,
-         bound: Duration = Committer.standardBound, told: @escaping @Sendable (Ended) -> Void) {
+         bound: Duration = Committer.standardBound, told: @escaping @Sendable (any CustomStringConvertible & Sendable) -> Void) {
         self.readings = readings
         self.notices = notices
         self.focused = FocusedClient(arrived: notices.cursorArrived(in:))
@@ -74,9 +74,21 @@ public nonisolated struct InputMethodProcess: Sendable {
     /// Answers `request` within the committer's bound, from the cursor in front as the readings
     /// find it on the main actor. Blocks the caller, so it belongs on the insert port's queue.
     public func insert(_ request: InsertRequest) -> Placed {
-        committer.insert(request) { [focused, readings] in
-            focused.inFront(for: request.destination, whileInFrontIs: readings.frontmost(), selected: readings.selected(),
-                            screens: readings.screens())
+        committer.insert(request, inFront: inFront(for: request.destination))
+    }
+
+    /// The text before the cursor a dictation's first words would go to, within the committer's
+    /// read bound: chosen as that insert's cursor is, so a read is refused where it would be.
+    /// Blocks the caller, so it belongs on the insert port's queue.
+    public func textBefore() -> Read {
+        committer.textBefore(inFront: inFront(for: .cursorInFront))
+    }
+
+    /// The cursor in front for `destination`, as the readings find it on the main actor.
+    /// [LAW:single-enforcer] The one decision an insert and a read are both refused by.
+    private func inFront(for destination: Destination) -> @MainActor @Sendable () -> InFront {
+        { [focused, readings] in
+            focused.inFront(for: destination, whileInFrontIs: readings.frontmost(), selected: readings.selected(), screens: readings.screens())
         }
     }
 }

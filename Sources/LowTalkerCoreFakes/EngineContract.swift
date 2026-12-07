@@ -25,6 +25,10 @@ public struct EngineContract: Sendable {
         case aServedDecodeWaitsForTheHold
         /// A served caller cancelled while it waits on a hold fails `.cancelled`.
         case aServedCallerCancelledWhileWaitingFailsCancelled
+        /// What an engine tells its passes of the text an utterance follows is that text's last
+        /// words, whole: none of an empty text, and never more than the text holds, nor part of a
+        /// word.
+        case theTextFollowedIsItsLastWords
 
         public var description: String {
             switch self {
@@ -33,9 +37,13 @@ public struct EngineContract: Sendable {
             case .aRefusedVocabularyHearsNothing: "a refused vocabulary hears nothing"
             case .aServedDecodeWaitsForTheHold: "a served decode waits for the hold"
             case .aServedCallerCancelledWhileWaitingFailsCancelled: "a served caller cancelled while waiting fails cancelled"
+            case .theTextFollowedIsItsLastWords: "the text followed is its last words"
             }
         }
     }
+
+    /// A field's text before the cursor, which an utterance can follow.
+    static let following = "Thanks for the notes from this morning, and when you get a chance,"
 
     /// The engine under test loaded on `turns`: hearing for dictation, and the same engine for
     /// served callers.
@@ -101,7 +109,20 @@ public struct EngineContract: Sendable {
             await changes.settled { asked.answer != nil }
             guard case .failure(.cancelled) = asked.answer else { return ["the cancelled served caller was answered \(asked.answer.map { "\($0)" } ?? "never")"] }
             return []
+        case .theTextFollowedIsItsLastWords:
+            let empty = try await dictation.prompted(expecting: .empty, following: "").followed
+            let told = try await dictation.prompted(expecting: .empty, following: Self.following).followed
+            return (empty == 0 ? [] : ["the engine said it follows \(empty) characters of an empty text"])
+                + (Self.lastWords(told, of: Self.following) ? [] : ["the engine said it follows the last \(told) of the \(Self.following.count) characters of \"\(Self.following)\""])
         }
+    }
+
+    /// Whether the last `count` characters of `text` are its last words, whole: none, or a run that
+    /// opens on a word's first character.
+    static func lastWords(_ count: Int, of text: String) -> Bool {
+        guard (0...text.count).contains(count) else { return false }
+        let told = text.suffix(count)
+        return count == 0 || (told.first?.isWhitespace == false && text.dropLast(count).last?.isWhitespace != false)
     }
 
     /// What is wrong with a pass confirming `now` after one confirmed `earlier`: nil when its

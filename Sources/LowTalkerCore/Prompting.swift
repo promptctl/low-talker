@@ -11,7 +11,7 @@ public struct VocabularyCheck: Sendable {
     private let check: @Sendable (Vocabulary) throws(VocabularyError) -> Void
 
     public init(_ encoder: PromptEncoder) {
-        check = { vocabulary throws(VocabularyError) in _ = try encoder.prompt(for: vocabulary) }
+        check = { vocabulary throws(VocabularyError) in _ = try encoder.prompt(for: vocabulary, following: "") }
     }
 
     public init(_ tokenizer: SpotterTokenizer) {

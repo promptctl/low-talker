@@ -31,7 +31,7 @@ import Testing
     func theFakeAndTheInputMethodCommitTheSame(before: String, request: InsertRequest) throws {
         let client = FakeTextInputClient(in: Self.into, holding: before)
         let cursor = try client.cursor()
-        let turn = Turn()
+        let turn = Turn<InsertRequest>()
         _ = Committer.place(request, turn: turn, inFront: { InFront.seen(.success(cursor), in: Self.into) })
         let waited = turn.wait(.zero)
         guard case .answered(let answer, _) = waited else { Issue.record("\(waited)"); return }
@@ -42,5 +42,24 @@ import Testing
 
         #expect(Result { () throws(InsertFailure) in try inputMethod.insert(request) } == Result { () throws(InsertFailure) in try answer.outcome(of: request) })
         #expect(inputMethod.field == client.text)
+    }
+
+    /// What a read of the text before the cursor answers: the input method's over the fake field,
+    /// and the `FakeInputMethod`'s, handed the same document with its last `selected` characters
+    /// selected.
+    @MainActor
+    @Test(arguments: [("", 0), ("Dear Sam. Hello", 0), ("Dear Sam. Hello", 5), ("say 🫠 cafe\u{301}", 2)])
+    func theFakeAndTheInputMethodReadTheSameTextBefore(document: String, selected: Int) throws {
+        let client = FakeTextInputClient(in: Self.into, holding: document)
+        let units = String(document.suffix(selected)).utf16.count
+        client.select(NSRange(location: document.utf16.count - units, length: units))
+        guard case .read(let read) = try client.cursor().textBefore() else { Issue.record("the input method did not read the field"); return }
+
+        let inputMethod = FakeInputMethod()
+        inputMethod.reaching(Self.into)
+        _ = try inputMethod.insert(InsertRequest(document, into: .app(Self.into)))
+        inputMethod.selecting(selected)
+
+        #expect(inputMethod.textBefore() == .success(read))
     }
 }

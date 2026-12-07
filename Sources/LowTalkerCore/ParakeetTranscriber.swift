@@ -43,23 +43,18 @@ public struct ParakeetTranscriber: Transcriber {
         return served
     }
 
-    /// Hears the utterance in passes as its audio arrives, as WhisperKit's engine does: each
-    /// pass decodes from a few confirmed words back to the audio so far, and words two passes
-    /// agree on are confirmed. Parakeet takes no prompt: the vocabulary's terms are spelled in
-    /// the spotter's pieces once, before audio is taken in, by the rule a config is checked
-    /// with, and every pass searches its audio for them.
-    public func transcribe(
-        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
-        expecting vocabulary: Vocabulary,
-        partial: @escaping @Sendable (Partial) -> Void
-    ) async throws(TranscriptionFailure) -> Transcription {
+    /// Parakeet takes no prompt: the vocabulary's terms are spelled in the spotter's pieces, by
+    /// the rule a config is checked with, and every pass searches its audio for them. So it is
+    /// told none of the text the utterance follows, and hears the utterance in passes as
+    /// WhisperKit's engine does.
+    public func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted {
         // Spelling reads nothing on the compute units, so it takes no turn.
         let terms: [SpelledTerm]
         do throws(VocabularyError) { terms = try reader.tokenizer.terms(vocabulary) } catch { throw .vocabulary(error) }
         let reader = reader
-        return try await Hearing.transcribe(audio, margin: ParakeetReader.margin, context: ParakeetReader.context, pass: { pass async throws(TranscriptionFailure) in
-            try await turns.decode(as: caller) { () throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
-        }, partial: partial)
+        return PromptedHearing(followed: 0, margin: ParakeetReader.margin, context: ParakeetReader.context, turns: turns, caller: caller) { pass async throws(TranscriptionFailure) in
+            try reader.read(pass, hearing: terms)
+        }
     }
 }
 

@@ -206,3 +206,24 @@ extension Hearing {
         return Transcription(transcript: heard.timeline.place(hearing.transcript), quiet: heard.timeline.quiet)
     }
 }
+
+/// An engine told its prompt, hearing an utterance in passes: `followed` characters of the text it
+/// follows are told to every pass, and each pass is read by `pass` on a turn of the engine.
+///
+/// [LAW:one-type-per-behavior] Every engine hears its passes the same way, so an engine hands over
+/// only its pass, the span it decodes no window under, and how many confirmed words a pass starts from.
+struct PromptedHearing: Prompted {
+    let followed: Int
+    let margin: Int
+    let context: Int
+    let turns: EngineTurns
+    let caller: EngineTurns.Caller
+    let pass: @Sendable (Hearing.Pass) async throws(TranscriptionFailure) -> [Transcript.Word]
+
+    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+        let (turns, caller, pass) = (turns, caller, pass)
+        return try await Hearing.transcribe(audio, margin: margin, context: context, pass: { heard async throws(TranscriptionFailure) in
+            try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await pass(heard) }
+        }, partial: partial)
+    }
+}

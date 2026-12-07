@@ -9,7 +9,7 @@ import Uptime
 /// it is claimed to say.
 private final class BenchDirectory {
     let url: URL
-    static let tone = AudioClip(samples: (0..<1_600).map { Float(sin(2 * Double.pi * 440 * Double($0) / AudioClip.sampleRate)) })
+    static let tone = AudioClip.tone(1_600)
 
     init(under base: URL = FileManager.default.temporaryDirectory) throws {
         url = base.appending(path: "lowtalker-bench-\(UUID().uuidString)")

@@ -19,6 +19,8 @@ public final class FakeTranscriber: Transcriber {
     /// One utterance as far as the fake has heard it.
     public struct Heard: Sendable {
         public let vocabulary: Vocabulary
+        /// The text the utterance was told it follows.
+        public let following: String
         /// Utterances the fake had answered, with words or a failure, when this one began.
         public let answeredBefore: Int
         public fileprivate(set) var samples: [Float] = []
@@ -54,6 +56,7 @@ public final class FakeTranscriber: Transcriber {
     private let missedAtKeyUp: Partial.Unread?
     private let quiet: Quiet
     private let refusing: @Sendable (Vocabulary) throws(VocabularyError) -> Void
+    private let following: @Sendable (String) -> Int
     /// The turns every decode runs on, which a caller holding the engine must hold.
     public let turns: EngineTurns
     private let caller: EngineTurns.Caller
@@ -65,8 +68,10 @@ public final class FakeTranscriber: Transcriber {
     /// and why the latest did; one pass runs per clip as it arrives, and reads and confirms
     /// nothing unless a test says otherwise. A pass the key came up during that the engine failed
     /// to read is told as `missedAtKeyUp`, once the audio has ended. `refusing` throws for a
-    /// vocabulary the engine cannot carry. `answer` is the final reading of the whole clip, told
-    /// with `quiet`, and runs as a decode on `turns`.
+    /// vocabulary the engine cannot carry, and `following` says how many characters of a text
+    /// followed the engine tells its passes: all of it from its first word, unless a test says
+    /// otherwise. `answer` is the final reading of the whole clip, told with `quiet`, and runs as
+    /// a decode on `turns`.
     public init(
         reading: @escaping @Sendable ([Float]) -> Transcript = { _ in Transcript(typed: "") },
         confirming: @escaping @Sendable ([Float]) -> Transcript = { _ in Transcript(typed: "") },
@@ -75,6 +80,7 @@ public final class FakeTranscriber: Transcriber {
         missedAtKeyUp: Partial.Unread? = nil,
         quiet: Quiet = .none,
         refusing: @escaping @Sendable (Vocabulary) throws(VocabularyError) -> Void = { _ in },
+        following: @escaping @Sendable (String) -> Int = { $0.drop(while: \.isWhitespace).count },
         turns: EngineTurns = EngineTurns(),
         _ answer: @escaping @Sendable (AudioClip) async throws(TranscriptionFailure) -> Transcript
     ) {
@@ -85,6 +91,7 @@ public final class FakeTranscriber: Transcriber {
         self.missedAtKeyUp = missedAtKeyUp
         self.quiet = quiet
         self.refusing = refusing
+        self.following = following
         self.turns = turns
         self.answer = answer
         caller = .dictation
@@ -99,6 +106,7 @@ public final class FakeTranscriber: Transcriber {
         missedAtKeyUp = engine.missedAtKeyUp
         quiet = engine.quiet
         refusing = engine.refusing
+        following = engine.following
         turns = engine.turns
         answer = engine.answer
         log = engine.log
@@ -122,24 +130,51 @@ public final class FakeTranscriber: Transcriber {
     public var clips: [AudioClip] { utterances.filter(\.ended).map { AudioClip(samples: $0.samples) } }
     /// What each utterance was heard expecting, in the order they were begun.
     public var expected: [Vocabulary] { utterances.map(\.vocabulary) }
+    /// The text each utterance was told it follows, in the order they were begun.
+    public var followed: [String] { utterances.map(\.following) }
     /// The audio of the latest utterance, as far as it has arrived and been read.
     public var hearing: [Float] { utterances.last?.samples ?? [] }
 
-    public func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+    /// The utterance logged as begun, and its vocabulary refused, if at all, as a decode before any
+    /// audio, as the real engine refuses one.
+    public func prompted(expecting vocabulary: Vocabulary, following text: String) async throws(TranscriptionFailure) -> any Prompted {
         let index = log.update { state in
-            state.utterances.append(Heard(vocabulary: vocabulary, answeredBefore: state.answered))
+            state.utterances.append(Heard(vocabulary: vocabulary, following: text, answeredBefore: state.answered))
             return state.utterances.count - 1
         }
-        defer {
-            log.update { state in
-                state.utterances[index].cancelled = Task.isCancelled
-                state.answered += 1
-            }
-        }
         let refusing = refusing
-        try await decode { () throws(TranscriptionFailure) in
-            do throws(VocabularyError) { try refusing(vocabulary) } catch { throw .vocabulary(error) }
+        do throws(TranscriptionFailure) {
+            try await decode { () throws(TranscriptionFailure) in
+                do throws(VocabularyError) { try refusing(vocabulary) } catch { throw .vocabulary(error) }
+            }
+        } catch {
+            over(index)
+            throw error
         }
+        return Told(engine: self, index: index, followed: following(text))
+    }
+
+    /// The fake told its prompt, hearing the utterance logged at `index`.
+    private struct Told: Prompted {
+        let engine: FakeTranscriber
+        let index: Int
+        let followed: Int
+
+        func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+            try await engine.hear(audio, at: index, partial: partial)
+        }
+    }
+
+    /// The utterance at `index` is over, answered with words or a failure.
+    private func over(_ index: Int) {
+        log.update { state in
+            state.utterances[index].cancelled = Task.isCancelled
+            state.answered += 1
+        }
+    }
+
+    private func hear(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, at index: Int, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+        defer { over(index) }
         var samples: [Float] = []
         var confirmed = Transcript(words: [])
         // One pass over the audio so far, held to the contract as it is told.

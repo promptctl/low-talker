@@ -22,8 +22,9 @@ extension LowTalkerApp {
         public var model: any ModelSupply
         public var config: any ConfigSource
         public var inputMethod: any InputMethodInstallation
-        /// The input method's end of the insert port, one for each loop a rebuild builds.
-        public var inserter: @MainActor () async -> any Inserter
+        /// The input method's end of the insert port, one for each loop a rebuild builds: what
+        /// puts words at the cursor and reads the text before it.
+        public var inserter: @MainActor () async -> any Inserter & TextBeforeReader
         public var notices: any NoticeHost
         /// The input method's process, opened by its supervision.
         public var openInputMethod: @MainActor () async throws -> RunningInputMethod
@@ -53,7 +54,7 @@ extension LowTalkerApp {
             model: any ModelSupply,
             config: any ConfigSource,
             inputMethod: any InputMethodInstallation,
-            inserter: @escaping @MainActor () async -> any Inserter,
+            inserter: @escaping @MainActor () async -> any Inserter & TextBeforeReader,
             notices: any NoticeHost,
             openInputMethod: @escaping @MainActor () async throws -> RunningInputMethod,
             held: any HeldStore,

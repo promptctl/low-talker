@@ -382,7 +382,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
 
 @Suite struct ParakeetTranscriberTests {
     /// A tone a second and a half long, its words spoken across it.
-    static let speech = AudioClip(samples: (0..<24_000).map { Float(sin(2 * Double.pi * 440 * Double($0) / AudioClip.sampleRate)) })
+    static let speech = AudioClip.tone(24_000)
     static let network = ScriptedNetwork(spoken: [1_280: (300, 1), 5_120: (301, 1), 8_960: (302, 1), 12_800: (303, 1)])
 
     static let contract = EngineContract(engine: { turns in
@@ -400,6 +400,14 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
         let heard = try await engine.transcribe(Self.speech, expecting: .empty)
         #expect(heard.transcript.text == " one two three four")
+    }
+
+    /// Parakeet takes no prompt, so a press heard on it follows none of the field's text, and says so.
+    @Test func itFollowsNoneOfTheTextBeforeTheCursor() async throws {
+        let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
+        let prompted = try await engine.prompted(expecting: .empty, following: "Thanks for the notes, and")
+        #expect(prompted.followed == 0)
+        #expect(try await prompted.transcribe(Self.speech.streamed, partial: { _ in }).transcript.text == " one two three four")
     }
 
     /// A term the spotter's tokenizer cannot spell is refused before any audio is taken in, by the

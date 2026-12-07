@@ -77,7 +77,7 @@ private func fixture(_ name: String) throws -> URL {
     /// Write, then load through the same boundary every engine uses. 16-bit PCM
     /// rounds each sample to the nearest 1/32768.
     @Test func roundTripsThroughAFile() throws {
-        let tone = AudioClip(samples: (0..<1_600).map { Float(sin(2 * Double.pi * 440 * Double($0) / AudioClip.sampleRate)) })
+        let tone = AudioClip.tone(1_600)
         let url = Self.temporaryWav()
         defer { try? FileManager.default.removeItem(at: url) }
         try tone.write(to: url)
