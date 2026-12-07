@@ -39,6 +39,8 @@ public nonisolated final class Committer: Sendable {
     public static let standardBound = Duration.seconds(1)
 
     private let bound: Duration
+    /// How long a read of the text before the cursor waits for the main actor.
+    private let reading: Duration
     /// Where each insert's turn waits for the main actor, which a held Return also runs while
     /// it waits for the words to land.
     private let turns: MainTurns
@@ -49,8 +51,9 @@ public nonisolated final class Committer: Sendable {
     /// together.
     private let inserts = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(bound: Duration = standardBound, turns: MainTurns = MainTurns(), told: @escaping @Sendable (Ended) -> Void) {
+    public init(bound: Duration = standardBound, reading: Duration = standardReadBound, turns: MainTurns = MainTurns(), told: @escaping @Sendable (Ended) -> Void) {
         self.bound = bound
+        self.reading = reading
         self.turns = turns
         self.told = told
     }
@@ -73,6 +76,33 @@ public nonisolated final class Committer: Sendable {
             told(Ended(insert: number, waited: waited, did: did))
         }
         return Placed(insert: number, request: request, outcome: turn.wait(bound))
+    }
+
+    /// How long a read of the text before the cursor waits for the main actor: beneath the receive
+    /// half of the app's read (`InputMethodInserter.standardReadTimeout`), so a held main actor is
+    /// answered by name, and short, since a press's first pass waits on the read. The app reads in
+    /// its press's turn, once every insert before it is answered, so no read waits behind an insert
+    /// on the port's queue.
+    public static let standardReadBound = Duration.milliseconds(100)
+
+    /// The text before the cursor `inFront` finds on the main actor, read within `reading`: what a
+    /// dictation there would be fitted after, why the field cannot be read, or the refusal an insert
+    /// there would get. A main actor that has not read it in time is answered `inputMethodIsBusy`,
+    /// and when it reaches the read after that it makes no call into any app. Blocks the caller for
+    /// at most `reading`, so it belongs on the insert port's queue, as `insert` does.
+    public func textBefore(inFront: @escaping @MainActor @Sendable () -> InFront) -> Read {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let read = ReadTurn()
+        turns.push {
+            guard read.claim() else { return }
+            let seen = inFront()
+            let answer: TextBefore = switch seen.cursor {
+            case .success(let cursor): cursor.textBefore()
+            case .failure(let refusal): .refused(refusal)
+            }
+            read.answer(answer, seen: seen.description)
+        }
+        return read.wait(reading)
     }
 
     /// One insert's turn on the main actor: claimed, decided, committed - or let go at
@@ -174,6 +204,70 @@ nonisolated final class Turn: Sendable {
         }
         guard case .open(let outcome) = left else { preconditionFailure("a turn is waited on once, by the insert that made it") }
         return outcome
+    }
+}
+
+/// One read's handshake between the port, which waits a bounded time, and the main actor, which
+/// may reach the read after that time is up: `Turn` without the commit, since a read changes
+/// nothing. [LAW:no-ambient-temporal-coupling] Whichever moves first decides: a read the port has
+/// given up on is never claimed, so it asks nothing of any app.
+nonisolated final class ReadTurn: Sendable {
+    private enum State {
+        /// Not reached yet, or reached and still reading.
+        case open(reached: Bool)
+        case answered(TextBefore, seen: String)
+        /// The port's wait is over and it has answered.
+        case abandoned
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State.open(reached: false))
+    private let reached = DispatchSemaphore(value: 0)
+
+    /// The main actor has reached the read. False once the port has abandoned it.
+    func claim() -> Bool {
+        state.withLock { state in
+            guard case .open(reached: false) = state else { return false }
+            state = .open(reached: true)
+            return true
+        }
+    }
+
+    func answer(_ answer: TextBefore, seen: String) {
+        state.withLock { state in
+            if case .open = state { state = .answered(answer, seen: seen) }
+        }
+        reached.signal()
+    }
+
+    /// Waits up to `bound` for the main actor's answer, then abandons the read. Waited on once, by
+    /// the read that made it.
+    func wait(_ bound: Duration) -> Read {
+        _ = reached.wait(timeout: .now() + bound / .seconds(1))
+        let left = state.withLock { state in
+            defer { state = .abandoned }
+            return state
+        }
+        return switch left {
+        case .open(let reached): Read(answer: .refused(.inputMethodIsBusy), seen: nil, reached: reached)
+        case let .answered(answer, seen): Read(answer: answer, seen: seen, reached: true)
+        case .abandoned: preconditionFailure("a read is waited on once, by the read that made it")
+        }
+    }
+}
+
+/// What the port answered one read of the text before the cursor, and what it knew when it did:
+/// the line the insert port logs for it, in counts. [LAW:nothing-unseen]
+public nonisolated struct Read: Sendable, CustomStringConvertible {
+    public let answer: TextBefore
+    /// What the main actor saw in front, nil when it had not decided in time.
+    let seen: String?
+    let reached: Bool
+
+    public var description: String {
+        let context = seen ?? (reached
+            ? "without knowing what is in front, since the main thread was still reading when time ran out"
+            : "without knowing what is in front, since the main thread did not reach the read in time")
+        return "text before the cursor: \(answer), \(context)"
     }
 }
 

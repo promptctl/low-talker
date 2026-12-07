@@ -19,6 +19,8 @@ public final class FakeTranscriber: Transcriber {
     /// One utterance as far as the fake has heard it.
     public struct Heard: Sendable {
         public let vocabulary: Vocabulary
+        /// The text the utterance was told it follows.
+        public let following: String
         /// Utterances the fake had answered, with words or a failure, when this one began.
         public let answeredBefore: Int
         public fileprivate(set) var samples: [Float] = []
@@ -54,6 +56,7 @@ public final class FakeTranscriber: Transcriber {
     private let missedAtKeyUp: Partial.Unread?
     private let quiet: Quiet
     private let refusing: @Sendable (Vocabulary) throws(VocabularyError) -> Void
+    private let taking: @Sendable (String) -> Int
     /// The turns every decode runs on, which a caller holding the engine must hold.
     public let turns: EngineTurns
     private let caller: EngineTurns.Caller
@@ -65,8 +68,9 @@ public final class FakeTranscriber: Transcriber {
     /// and why the latest did; one pass runs per clip as it arrives, and reads and confirms
     /// nothing unless a test says otherwise. A pass the key came up during that the engine failed
     /// to read is told as `missedAtKeyUp`, once the audio has ended. `refusing` throws for a
-    /// vocabulary the engine cannot carry. `answer` is the final reading of the whole clip, told
-    /// with `quiet`, and runs as a decode on `turns`.
+    /// vocabulary the engine cannot carry, and `taking` how many characters of the text followed
+    /// it is told, from its first word to its end unless a test says otherwise. `answer` is the final reading of
+    /// the whole clip, told with `quiet`, and runs as a decode on `turns`.
     public init(
         reading: @escaping @Sendable ([Float]) -> Transcript = { _ in Transcript(typed: "") },
         confirming: @escaping @Sendable ([Float]) -> Transcript = { _ in Transcript(typed: "") },
@@ -75,6 +79,7 @@ public final class FakeTranscriber: Transcriber {
         missedAtKeyUp: Partial.Unread? = nil,
         quiet: Quiet = .none,
         refusing: @escaping @Sendable (Vocabulary) throws(VocabularyError) -> Void = { _ in },
+        taking: @escaping @Sendable (String) -> Int = { $0.drop(while: \.isWhitespace).count },
         turns: EngineTurns = EngineTurns(),
         _ answer: @escaping @Sendable (AudioClip) async throws(TranscriptionFailure) -> Transcript
     ) {
@@ -85,6 +90,7 @@ public final class FakeTranscriber: Transcriber {
         self.missedAtKeyUp = missedAtKeyUp
         self.quiet = quiet
         self.refusing = refusing
+        self.taking = taking
         self.turns = turns
         self.answer = answer
         caller = .dictation
@@ -99,6 +105,7 @@ public final class FakeTranscriber: Transcriber {
         missedAtKeyUp = engine.missedAtKeyUp
         quiet = engine.quiet
         refusing = engine.refusing
+        taking = engine.taking
         turns = engine.turns
         answer = engine.answer
         log = engine.log
@@ -122,12 +129,14 @@ public final class FakeTranscriber: Transcriber {
     public var clips: [AudioClip] { utterances.filter(\.ended).map { AudioClip(samples: $0.samples) } }
     /// What each utterance was heard expecting, in the order they were begun.
     public var expected: [Vocabulary] { utterances.map(\.vocabulary) }
+    /// The text each utterance was told it follows, in the order they were begun.
+    public var followed: [String] { utterances.map(\.following) }
     /// The audio of the latest utterance, as far as it has arrived and been read.
     public var hearing: [Float] { utterances.last?.samples ?? [] }
 
-    public func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+    public func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, following: String, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
         let index = log.update { state in
-            state.utterances.append(Heard(vocabulary: vocabulary, answeredBefore: state.answered))
+            state.utterances.append(Heard(vocabulary: vocabulary, following: following, answeredBefore: state.answered))
             return state.utterances.count - 1
         }
         defer {
@@ -171,6 +180,12 @@ public final class FakeTranscriber: Transcriber {
             Issue.record("the fake broke the engine's contract: \(broken)")
         }
         return Transcription(transcript: try answered.get(), quiet: quiet)
+    }
+
+    /// As `taking` says, and none for a vocabulary `refusing` refuses, which hears nothing.
+    public func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int {
+        do throws(VocabularyError) { try refusing(vocabulary) } catch { return 0 }
+        return taking(following)
     }
 
     /// A decode on `turns` as `caller`. [LAW:single-enforcer] The turn rules are `EngineTurns`':

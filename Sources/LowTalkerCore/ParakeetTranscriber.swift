@@ -47,10 +47,12 @@ public struct ParakeetTranscriber: Transcriber {
     /// pass decodes from a few confirmed words back to the audio so far, and words two passes
     /// agree on are confirmed. Parakeet takes no prompt: the vocabulary's terms are spelled in
     /// the spotter's pieces once, before audio is taken in, by the rule a config is checked
-    /// with, and every pass searches its audio for them.
+    /// with, and every pass searches its audio for them. So it is told none of the text the
+    /// utterance follows.
     public func transcribe(
         _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
         expecting vocabulary: Vocabulary,
+        following: String,
         partial: @escaping @Sendable (Partial) -> Void
     ) async throws(TranscriptionFailure) -> Transcription {
         // Spelling reads nothing on the compute units, so it takes no turn.
@@ -61,6 +63,9 @@ public struct ParakeetTranscriber: Transcriber {
             try await turns.decode(as: caller) { () throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
         }, partial: partial)
     }
+
+    /// Parakeet takes no prompt.
+    public func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 0 }
 }
 
 /// One Parakeet pass: the audio from just before the cut to the pass's end, encoded window by

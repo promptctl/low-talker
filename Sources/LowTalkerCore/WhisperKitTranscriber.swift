@@ -47,21 +47,49 @@ public struct WhisperKitTranscriber: Transcriber {
     public func transcribe(
         _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
         expecting vocabulary: Vocabulary,
+        following: String,
         partial: @escaping @Sendable (Partial) -> Void
     ) async throws(TranscriptionFailure) -> Transcription {
         let pipeline = pipeline
-        // The vocabulary is encoded once and refused, if it must be, before any
-        // audio is taken in, so a hold never gets as far as the gate with a prompt
-        // the engine cannot carry.
-        let prompt = try await turns.decode(as: caller) { () throws(TranscriptionFailure) in
-            do throws(VocabularyError) { return try pipeline.prompts.prompt(for: vocabulary) } catch { throw .vocabulary(error) }
-        }
-        // [LAW:composability] The passes are Hearing's to run; this engine is one
-        // decode of what a pass asks for, and its floor and prefix length are the
-        // facts it hands over.
-        return try await Hearing.transcribe(audio, margin: Pipeline.margin, context: Pipeline.contextWords, pass: { pass async throws(TranscriptionFailure) in
-            try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await pipeline.hear(pass.samples, arrived: pass.arrived, from: pass.cut, saying: pass.saying, told: prompt) }
+        return try await Self.hear(audio, expecting: vocabulary, following: following, prompts: pipeline.prompts, turns: turns, caller: caller, decode: { pass, told async throws(TranscriptionFailure) in
+            try await pipeline.hear(pass.samples, arrived: pass.arrived, from: pass.cut, saying: pass.saying, told: told)
         }, partial: partial)
+    }
+
+    public func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int {
+        Self.followed(following, expecting: vocabulary, prompts: pipeline.prompts)
+    }
+
+    /// Whisper's hearing over any decode of a pass: the prompt made once of `vocabulary` and
+    /// `following`, the vocabulary refused, if it must be, before any audio is taken in, so a hold
+    /// never gets as far as the gate with a prompt the engine cannot carry, and every pass told it.
+    ///
+    /// [LAW:effects-at-boundaries] The step from what a press is told to what each pass is handed,
+    /// apart from the model, so a test drives it with a decode of its own and no weights.
+    /// [LAW:composability] The passes are Hearing's to run; this engine is one decode of what a
+    /// pass asks for, and its floor and prefix length are the facts it hands over.
+    static func hear(
+        _ audio: some AsyncSequence<AudioClip, Never> & Sendable,
+        expecting vocabulary: Vocabulary,
+        following: String,
+        prompts: PromptEncoder,
+        turns: EngineTurns,
+        caller: EngineTurns.Caller,
+        decode: @escaping @Sendable (Hearing.Pass, _ told: [Int]) async throws(TranscriptionFailure) -> [Transcript.Word],
+        partial: @escaping @Sendable (Partial) -> Void
+    ) async throws(TranscriptionFailure) -> Transcription {
+        let prompt = try await turns.decode(as: caller) { () throws(TranscriptionFailure) in
+            do throws(VocabularyError) { return try prompts.prompt(for: vocabulary, following: following) } catch { throw .vocabulary(error) }
+        }
+        return try await Hearing.transcribe(audio, margin: Pipeline.margin, context: Pipeline.contextWords, pass: { pass async throws(TranscriptionFailure) in
+            try await turns.decode(as: caller) { () async throws(TranscriptionFailure) in try await decode(pass, prompt.tokens) }
+        }, partial: partial)
+    }
+
+    /// How much of `following` `hear` tells every pass, by the one rule it cuts the text by. A
+    /// refused vocabulary hears nothing, so it is told nothing.
+    static func followed(_ following: String, expecting vocabulary: Vocabulary, prompts: PromptEncoder) -> Int {
+        do throws(VocabularyError) { return try prompts.prompt(for: vocabulary, following: following).followed } catch { return 0 }
     }
 
     /// The loaded WhisperKit pipeline. `@unchecked Sendable` because WhisperKit is a
@@ -71,15 +99,17 @@ public struct WhisperKitTranscriber: Transcriber {
     struct Pipeline: @unchecked Sendable {
         private let whisperKit: WhisperKit
         private let tokenizer: any WhisperTokenizer
-        /// The vocabulary as the decoder's prompt: the text of a segment before the
-        /// utterance, which is how Whisper is told spellings it could not guess.
-        /// Told " Brynleigh Fryslie" and then hearing the names, it writes them so
-        /// rather than "Brynley Frisley". The prompt stands before the start of the
-        /// transcript and the forced prefix after it, so one pass carries both. A
-        /// prompt is decoded against audio that does not hold it, and Whisper will
-        /// read prompted words a second time out of the audio that follows when
-        /// they were the words just heard; a list of terms is not, which is why the
-        /// vocabulary goes here and the confirmed words go in the prefix.
+        /// The vocabulary, then the text the utterance follows, as the decoder's prompt:
+        /// the text of a segment before the utterance. That is how Whisper is told
+        /// spellings it could not guess - told " Brynleigh Fryslie" and then hearing the
+        /// names, it writes them so rather than "Brynley Frisley" - and the sentence and
+        /// style it carries on. The prompt stands before the start of the transcript and
+        /// the forced prefix after it, so one pass carries both. A prompt is decoded
+        /// against audio that does not hold it, and Whisper will read prompted words a
+        /// second time out of the audio that follows when they were the words just heard.
+        /// A list of terms is not, and the field's text read no word twice even when it
+        /// was the sentence spoken (low-voice-edit-1jf.41d), which is why both go here and
+        /// the confirmed words go in the prefix.
         ///
         /// The rule is `PromptEncoder`'s, over this pipeline's own tokenizer, and it is the
         /// rule the config file's vocabularies were read by. [LAW:single-enforcer]

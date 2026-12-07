@@ -25,6 +25,9 @@ public struct EngineContract: Sendable {
         case aServedDecodeWaitsForTheHold
         /// A served caller cancelled while it waits on a hold fails `.cancelled`.
         case aServedCallerCancelledWhileWaitingFailsCancelled
+        /// How much of the text an utterance follows the engine tells its passes: none of an empty
+        /// one, none under a vocabulary it refuses, and never more than the text holds.
+        case theTextFollowedIsCountedWithinIt
 
         public var description: String {
             switch self {
@@ -33,9 +36,13 @@ public struct EngineContract: Sendable {
             case .aRefusedVocabularyHearsNothing: "a refused vocabulary hears nothing"
             case .aServedDecodeWaitsForTheHold: "a served decode waits for the hold"
             case .aServedCallerCancelledWhileWaitingFailsCancelled: "a served caller cancelled while waiting fails cancelled"
+            case .theTextFollowedIsCountedWithinIt: "the text followed is counted within it"
             }
         }
     }
+
+    /// A field's text before the cursor, which an utterance can follow.
+    static let following = "Thanks for the notes from this morning, and when you get a chance,"
 
     /// The engine under test loaded on `turns`: hearing for dictation, and the same engine for
     /// served callers.
@@ -72,7 +79,7 @@ public struct EngineContract: Sendable {
         case .aRefusedVocabularyHearsNothing:
             let pulls = Pulls()
             let result = await Result { () async throws(TranscriptionFailure) in
-                try await dictation.transcribe(Counted(clips: speech.chunks(of: Self.buffer), pulls: pulls), expecting: refused, partial: { _ in })
+                try await dictation.transcribe(Counted(clips: speech.chunks(of: Self.buffer), pulls: pulls), expecting: refused, following: "", partial: { _ in })
             }
             guard case .failure(.vocabulary) = result else { return ["the refused vocabulary was answered \(result)"] }
             return pulls.count == 0 ? [] : ["the engine took \(pulls.count) clips before refusing the vocabulary"]
@@ -81,7 +88,7 @@ public struct EngineContract: Sendable {
             let asked = served.answering(speech, changes: changes)
             await changes.settled { turns.reading.waiting == 1 || asked.answer != nil }
             let held = asked.answer.map { ["the served decode was answered under the hold: \($0)"] } ?? []
-            let spoken = await Result { () async throws(TranscriptionFailure) in try await dictation.transcribe(speech, expecting: .empty) }
+            let spoken = await Result { () async throws(TranscriptionFailure) in try await dictation.transcribe(speech, expecting: .empty, following: "") }
             let waited = turns.reading.waiting == 1 && asked.answer == nil
             hold.release()
             await changes.settled { asked.answer != nil }
@@ -101,6 +108,12 @@ public struct EngineContract: Sendable {
             await changes.settled { asked.answer != nil }
             guard case .failure(.cancelled) = asked.answer else { return ["the cancelled served caller was answered \(asked.answer.map { "\($0)" } ?? "never")"] }
             return []
+        case .theTextFollowedIsCountedWithinIt:
+            let (empty, told, underRefused) = (dictation.followed("", expecting: .empty), dictation.followed(Self.following, expecting: .empty),
+                                               dictation.followed(Self.following, expecting: refused))
+            return (empty == 0 ? [] : ["the engine said it follows \(empty) characters of an empty text"])
+                + ((0...Self.following.count).contains(told) ? [] : ["the engine said it follows \(told) of \(Self.following.count) characters"])
+                + (underRefused == 0 ? [] : ["the engine said it follows \(underRefused) characters under a vocabulary it refuses"])
         }
     }
 
@@ -122,7 +135,7 @@ public struct EngineContract: Sendable {
         let told = Mutex<[Partial]>([])
         let clips = speech.chunks(of: Self.buffer)
         let final = await Result { () async throws(TranscriptionFailure) in
-            try await engine.transcribe(Counted(clips: clips, pulls: Pulls()), expecting: .empty) { partial in
+            try await engine.transcribe(Counted(clips: clips, pulls: Pulls()), expecting: .empty, following: "") { partial in
                 told.withLock { $0.append(partial) }
             }.transcript
         }
@@ -150,7 +163,7 @@ private final class Asked: Sendable {
     init(_ engine: any Transcriber, _ speech: AudioClip, changes: Changes) {
         let answered = answered
         task = Task {
-            let result = await Result { () async throws(TranscriptionFailure) in try await engine.transcribe(speech, expecting: .empty).transcript }
+            let result = await Result { () async throws(TranscriptionFailure) in try await engine.transcribe(speech, expecting: .empty, following: "").transcript }
             answered.result.withLock { $0 = result }
             changes.note()
         }

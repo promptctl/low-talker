@@ -80,6 +80,10 @@ let insertions = Task.detached { () -> InsertionPort? in
     do {
         let port = try await InsertionPort(build: build, queue: DispatchQueue(label: AppIdentity.inputMethodPortName), told: { event in
             processLog.error("\(String(describing: event), privacy: .public)")
+        }, textBefore: {
+            let read = process.textBefore()
+            processLog.notice("\(read.description, privacy: .public)")
+            return read.answer
         }) { request in
             let placed = process.insert(request)
             processLog.notice("\(placed.description, privacy: .public)")

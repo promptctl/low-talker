@@ -14,15 +14,21 @@ import Testing
 /// boundary and a port serviced by the sender's own thread cannot show what that costs: a
 /// handler that takes too long would hold the very thread that is supposed to notice it
 /// took too long, and the timeout under test could never fire. [LAW:behavior-not-structure]
-func hostInsertion(name: String, answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer) throws -> InsertionPort {
+func hostInsertion(name: String, textBefore: @escaping @Sendable () -> TextBefore = unasked, answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer) throws -> InsertionPort {
     try InsertionPort(
         portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name),
-        told: { Issue.record("the port was told \($0)") }, answer: answer)
+        told: { Issue.record("the port was told \($0)") }, textBefore: textBefore, answer: answer)
 }
 
-/// The app's end, believing only this process.
+/// A port's answer to the text before the cursor, which a case that never asks for it fails on.
+let unasked: @Sendable () -> TextBefore = {
+    Issue.record("the port was asked for the text before the cursor")
+    return .refused(.noTextFieldHasFocus)
+}
+
+/// The app's end, believing only this process, its reads given the same budget as its inserts.
 func inserter(_ name: String, timeout: Duration = aBudgetTheRunnerCannotSpend) throws -> InputMethodInserter {
-    InputMethodInserter(portName: name, timeout: timeout, answerer: .success(try OwnProcess.identity()))
+    InputMethodInserter(portName: name, timeout: timeout, reading: timeout, answerer: .success(try OwnProcess.identity()))
 }
 
 /// The build the suite plays on both ends. Any values at all: no case here turns on which

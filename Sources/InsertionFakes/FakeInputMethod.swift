@@ -13,9 +13,13 @@ import TestProbes
 /// Asked on a thread of the executor's choosing: `Inserter`'s awaited overload puts the
 /// blocking call on a thread of its own, which is also what lets a held insert block here
 /// without holding the main actor.
-public final class FakeInputMethod: Inserter, Sendable {
+public final class FakeInputMethod: Inserter, TextBeforeReader, Sendable {
     private struct State {
         var requests: [InsertRequest] = []
+        /// How many times the text before the cursor was read.
+        var reads = 0
+        /// Why every read has no text before the cursor, or nil to read the document's.
+        var noTextBefore: NoTextBefore?
         var inserted: [String] = []
         var into = "com.apple.TextEdit"
         var refusal: InsertFailure?
@@ -57,6 +61,31 @@ public final class FakeInputMethod: Inserter, Sendable {
     public var asked: Int { state.withLock { $0.requests.count } }
     /// How many inserts are held at the gate now.
     public var holding: Int { state.withLock { $0.holding } }
+    /// How many times the text before the cursor was read.
+    public var reads: Int { state.withLock { $0.reads } }
+
+    /// Every read from now on has no text before the cursor, for `reason`, or reads the
+    /// document's again when it is nil.
+    public func noTextBefore(_ reason: NoTextBefore?) { state.withLock { $0.noTextBefore = reason } }
+
+    /// The document before its selection, as the input method reads a field it can read with its
+    /// caret where the fake keeps it, or the reason a test gave. `CommitContract` holds this to the
+    /// input method's own read.
+    public func textBefore() -> Result<String, NoTextBefore> { read() }
+
+    /// Answered at once: the fake never blocks, so an awaited read has no suspension in it, and a
+    /// test reads what the asking task did as soon as that task next waits.
+    public func textBefore() async -> Result<String, NoTextBefore> { read() }
+
+    private func read() -> Result<String, NoTextBefore> {
+        defer { moved() }
+        return state.withLock { state in
+            state.reads += 1
+            if let reason = state.noTextBefore { return .failure(reason) }
+            let field = Array(state.field.utf16)
+            return .success(String(decoding: field[..<(field.count - state.selected)], as: UTF16.self))
+        }
+    }
 
     /// An insert refused with a failure that may have landed lands in the document anyway, which is
     /// what the failure means: the words are somewhere nobody was told.

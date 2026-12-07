@@ -81,9 +81,11 @@ public extension Inserter {
 /// Nothing is retried. An input method that did not answer is one whose state nobody here
 /// knows - it may have inserted the words and died before replying - and sending again
 /// would be the one way to type the same sentence twice.
-public struct InputMethodInserter: Inserter {
+public struct InputMethodInserter: Inserter, TextBeforeReader {
     private let portName: String
     private let timeout: Duration
+    /// What a read of the text before the cursor is given, split across its send and its receive.
+    private let reading: Duration
     /// Who may answer. A failure to write the requirement is kept and thrown by every
     /// insert, so a build that cannot say who its input method is says so on each press
     /// rather than inserting through whoever answers. [LAW:no-silent-failure]
@@ -94,9 +96,15 @@ public struct InputMethodInserter: Inserter {
     /// app arrives before this end stops listening; `CommitterTests` holds the two apart.
     public static let standardTimeout = Duration.seconds(5)
 
+    /// What the app gives a read of the text before the cursor. A press's first pass waits on it,
+    /// so it is short. The input method's own bound on the main actor sits beneath its receive
+    /// half, so a busy input method answers by name before this end stops listening;
+    /// `CommitterTests` holds the two apart.
+    public static let standardReadTimeout = Duration.milliseconds(250)
+
     /// Onto the input method's own insert port, answered only by a process signed like this
     /// one under the input method's identifier.
-    public init(timeout: Duration = standardTimeout) async {
+    public init(timeout: Duration = standardTimeout, reading: Duration = standardReadTimeout) async {
         // The identity is read once here and kept; a failure to read it is kept too and thrown
         // by every insert (see `answerer`). `signedLikeThisProcess` runs the read off the
         // caller's actor, which is why this init is async. [LAW:single-enforcer]
@@ -104,15 +112,32 @@ public struct InputMethodInserter: Inserter {
         do throws(PeerIdentity.Unreadable) {
             answerer = .success(try await .signedLikeThisProcess(identifier: AppIdentity.inputMethodBundleIdentifier))
         } catch { answerer = .failure(error) }
-        self.init(portName: AppIdentity.inputMethodPortName, timeout: timeout, answerer: answerer)
+        self.init(portName: AppIdentity.inputMethodPortName, timeout: timeout, reading: reading, answerer: answerer)
     }
 
     /// Onto a port and an answerer someone else named, which is how a test puts its own port
     /// on the far end without installing an input method. [LAW:decomposition]
-    package init(portName: String, timeout: Duration, answerer: Result<PeerIdentity, PeerIdentity.Unreadable>) {
+    package init(portName: String, timeout: Duration, reading: Duration = standardReadTimeout, answerer: Result<PeerIdentity, PeerIdentity.Unreadable>) {
         self.portName = portName
         self.timeout = timeout
+        self.reading = reading
         self.answerer = answerer
+    }
+
+    /// One round trip, no greeting: the asking carries nothing for whoever holds the name to hear,
+    /// and only the input method's answer is believed, as every exchange checks it. The input
+    /// method admits only this installation's app before it reads the field.
+    public func textBefore() -> Result<String, NoTextBefore> {
+        let answerer: PeerIdentity
+        do throws(PeerIdentity.Unreadable) { answerer = try self.answerer.get() } catch { return .failure(.answererUnreadable(error)) }
+        do throws(WireFailure) {
+            let said = try Exchange(portName: portName, answerer: answerer).roundTrip(Data(), id: Wire.textBefore, within: reading / 2)
+            guard let answer = Wire.textBefore(of: said) else {
+                return .failure(Wire.refusalReason(of: said).map(NoTextBefore.refusedForAnUnknownReason)
+                    ?? .unreachable(.notReadable(port: portName, bytes: said.count)))
+            }
+            return answer.outcome
+        } catch { return .failure(.unreachable(error)) }
     }
 
     public func insert(_ request: InsertRequest) throws(InsertFailure) -> Inserted {

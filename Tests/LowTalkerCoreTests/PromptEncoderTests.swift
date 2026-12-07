@@ -22,13 +22,61 @@ extension Prompting {
 @Suite struct PromptEncoderTests {
     @Test func aVocabularyPastTheLimitIsRefusedWithItsSize() throws {
         let vocabulary = Vocabulary(try ["Brynleigh", "Fryslie", "Jaxxon"].map(Vocabulary.Term.init))
-        #expect(throws: VocabularyError.tooLong(tokens: 3, limit: 2)) { try PromptEncoder.countingWords(limit: 2).prompt(for: vocabulary) }
-        #expect(try PromptEncoder.countingWords(limit: 3).prompt(for: vocabulary).count == 3)
+        #expect(throws: VocabularyError.tooLong(tokens: 3, limit: 2)) { try PromptEncoder.countingWords(limit: 2).prompt(for: vocabulary, following: "") }
+        #expect(try PromptEncoder.countingWords(limit: 3).prompt(for: vocabulary, following: "").tokens.count == 3)
     }
 
-    /// No terms is no prompt, which every engine can be told.
+    /// No terms and no text is no prompt, which every engine can be told.
     @Test func theEmptyVocabularyIsNoPrompt() throws {
-        #expect(try PromptEncoder.countingWords(limit: 0).prompt(for: .empty) == [])
+        #expect(try PromptEncoder.countingWords(limit: 0).prompt(for: .empty, following: "") == Prompt(tokens: [], followed: 0))
+    }
+
+    /// An encoder that spells each word as its own token, so a test reads the prompt as words.
+    static func spelling(limit: Int = 1000) -> (PromptEncoder, [String: Int]) {
+        let words = "Kubernetes LowTalker one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen And so"
+            .split(separator: " ").map(String.init)
+        let ids = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($1, $0) })
+        return (PromptEncoder(limit: limit) { text in text.split(separator: " ").map { ids[String($0)]! } }, ids)
+    }
+
+    /// The vocabulary is told first, whole, and then the last words of the text followed, as many
+    /// as `followedTokens` holds: the clause before the cursor, never all of a long field.
+    @Test func theTextFollowedIsItsLastWordsAfterTheVocabulary() throws {
+        let (encoder, ids) = Self.spelling()
+        let field = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen"
+        let prompt = try encoder.prompt(for: Vocabulary([try Vocabulary.Term("Kubernetes")]), following: field)
+        let kept = Array(field.split(separator: " ").suffix(PromptEncoder.followedTokens)).map(String.init)
+        #expect(prompt.tokens == [ids["Kubernetes"]!] + kept.map { ids[$0]! })
+        #expect(prompt.followed == kept.joined(separator: " ").count)
+    }
+
+    /// The text gets only the room the vocabulary leaves, so a vocabulary near the limit is told
+    /// whole and the field's text gives way: at the limit, none of it is told.
+    @Test func theVocabularyTakesTheRoomFirst() throws {
+        let (encoder, ids) = Self.spelling(limit: 4)
+        let vocabulary = Vocabulary([try Vocabulary.Term("Kubernetes"), try Vocabulary.Term("LowTalker")])
+        let prompt = try encoder.prompt(for: vocabulary, following: "one two three four")
+        #expect(prompt.tokens == ["Kubernetes", "LowTalker", "three", "four"].map { ids[$0]! })
+        #expect(prompt.followed == "three four".count)
+        let (full, _) = Self.spelling(limit: 2)
+        #expect(try full.prompt(for: vocabulary, following: "one two three four") == Prompt(tokens: ["Kubernetes", "LowTalker"].map { ids[$0]! }, followed: 0))
+    }
+
+    /// The field's own spacing is spoken as one space between words, and the count of what was
+    /// followed is the field's own characters from the first word told to its end.
+    @Test func theTextFollowedIsSpokenWordByWord() throws {
+        let (encoder, ids) = Self.spelling(limit: 3)
+        let prompt = try encoder.prompt(for: .empty, following: "one\n\nAnd  so\t ")
+        #expect(prompt.tokens == ["one", "And", "so"].map { ids[$0]! })
+        #expect(prompt.followed == "one\n\nAnd  so\t ".count)
+        #expect(try encoder.prompt(for: .empty, following: " \n\t") == Prompt(tokens: [], followed: 0))
+    }
+
+    /// A word too long for the room is not split: the prompt opens on a whole word or on none.
+    @Test func theTextFollowedIsCutAtAWord() throws {
+        let encoder = PromptEncoder(limit: 3) { text in text.split(separator: " ").flatMap { word in Array(repeating: 0, count: word.count) } }
+        #expect(try encoder.prompt(for: .empty, following: "abcd ab") == Prompt(tokens: [0, 0], followed: 2))
+        #expect(try encoder.prompt(for: .empty, following: "abcd") == Prompt(tokens: [], followed: 0))
     }
 
     /// A store with no model in it fails the load as the model's, never as the config's.

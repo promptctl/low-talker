@@ -91,6 +91,7 @@ final class Rig {
             engine: engine,
             turns: turns,
             executor: Executor(insertingThrough: inputMethod, clock: clock.clock),
+            field: inputMethod,
             hold: hold,
             sessions: sessions,
             recovery: recovery,
@@ -833,7 +834,7 @@ let failedInserts: [FailedInsert] = Refusal.allCases.map { FailedInsert(failure:
         #expect(!report.record.contains("hello"))
         #expect(duringPress.firstWords == .milliseconds(250) + Rig.spoken(2))
         #expect(report.record.contains("passes during the press, 2 repunctuating a settled word, first words 250 ms after key-down"))
-        #expect(report.record.contains("1 pass the engine failed to read, the latest as WhisperKit returned a segment of 6 characters without word timings; microphone: "))
+        #expect(report.record.contains("1 pass the engine failed to read, the latest as WhisperKit returned a segment of 6 characters without word timings, followed 0 of the 0 characters before the cursor; microphone: "))
         #expect(rig.inputMethod.inserted == ["hello"])
     }
 
@@ -1980,7 +1981,7 @@ let failedInserts: [FailedInsert] = Refusal.allCases.map { FailedInsert(failure:
         try await rig.dictation.finish()
         let rebuilt = Dictation(
             capture: rig.capture, engine: { { FakeTranscriber { _ in Transcript(typed: "") } } }, turns: rig.turns,
-            executor: Executor(insertingThrough: rig.inputMethod, clock: rig.clock.clock), hold: rig.hold,
+            executor: Executor(insertingThrough: rig.inputMethod, clock: rig.clock.clock), field: rig.inputMethod, hold: rig.hold,
             sessions: rig.sessions, recovery: rig.recovery,
             report: { _ in }, showing: { _ in })
         rig.inputMethod.refusing(nil)

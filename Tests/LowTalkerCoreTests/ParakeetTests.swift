@@ -398,15 +398,17 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
     /// The whole road through the engine: the clip's words, in order, each once.
     @Test func aClipIsHeardAsItsWords() async throws {
         let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
-        let heard = try await engine.transcribe(Self.speech, expecting: .empty)
+        let heard = try await engine.transcribe(Self.speech, expecting: .empty, following: "Thanks for the notes, and")
         #expect(heard.transcript.text == " one two three four")
+        // Parakeet takes no prompt, so it follows none of the field's text and says so.
+        #expect(engine.followed("Thanks for the notes, and", expecting: .empty) == 0)
     }
 
     /// A term the spotter's tokenizer cannot spell is refused before any audio is taken in, by the
     /// rule the config refuses it with.
     @Test func aTermTheSpotterCannotSpellIsRefused() async {
         let engine = ParakeetTranscriber(model: .parakeet(.tdtV3), network: Self.network, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, turns: EngineTurns())
-        let result = await Result { () async throws(TranscriptionFailure) in try await engine.transcribe(Self.speech, expecting: Vocabulary([try! Vocabulary.Term("Zoë")])) }
+        let result = await Result { () async throws(TranscriptionFailure) in try await engine.transcribe(Self.speech, expecting: Vocabulary([try! Vocabulary.Term("Zoë")]), following: "") }
         guard case .failure(.vocabulary(.unspellable(term: "Zoë", piece: "o"))) = result else {
             Issue.record("a term was answered \(result)")
             return

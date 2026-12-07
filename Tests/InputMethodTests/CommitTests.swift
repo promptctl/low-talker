@@ -42,6 +42,16 @@ import Testing
         #expect(commit == Commit(text: " hello.", replacementRange: Self.atTheSelection, placement: .unfitted(reason), run: nil))
     }
 
+    /// The text before the cursor is what a dictation there is fitted after: the field's before the
+    /// selection, the run's words where the field shows blanks over them, and the field's again
+    /// where it shows other text over the run; and why, where the field cannot be read.
+    @Test func theTextBeforeIsWhatADictationThereFollows() {
+        #expect(Commit.textBefore(against: Self.reading(before: "Dear ", selected: "Sam", after: "."), after: nil) == .success("Dear "))
+        #expect(Commit.textBefore(against: Self.reading(before: "Dear Sam." + Self.blanks(6)), after: Self.hello) == .success("Dear Sam. Hello"))
+        #expect(Commit.textBefore(against: Self.reading(before: "Dear Sam. Howdy"), after: Self.hello) == .success("Dear Sam. Howdy"))
+        #expect(Commit.textBefore(against: .unreadable(.noDocumentAccess), after: Self.hello) == .failure(.noDocumentAccess))
+    }
+
     /// A dictation replaces the selection, which its placement carries as the field read it, and
     /// leaves its words as the run ending where they do.
     @Test func aDictationCarriesTheSelectionItReplaces() throws {

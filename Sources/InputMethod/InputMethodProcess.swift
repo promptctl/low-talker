@@ -79,6 +79,16 @@ public nonisolated struct InputMethodProcess: Sendable {
                             screens: readings.screens())
         }
     }
+
+    /// The text before the cursor a dictation's first words would go to, within the committer's
+    /// read bound: chosen as that insert's cursor is, so a read is refused where it would be.
+    /// Blocks the caller, so it belongs on the insert port's queue.
+    public func textBefore() -> Read {
+        committer.textBefore { [focused, readings] in
+            focused.inFront(for: .cursorInFront, whileInFrontIs: readings.frontmost(), selected: readings.selected(),
+                            screens: readings.screens())
+        }
+    }
 }
 
 /// The input method's own lines: its entry point's and each commit's end. [LAW:one-source-of-truth]

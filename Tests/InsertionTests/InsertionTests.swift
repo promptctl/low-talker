@@ -289,7 +289,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
         let name = aPortNobodyElseUses()
         let port = try InsertionPort(
             portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name),
-            told: { Issue.record("the port was told \($0)") }
+            told: { Issue.record("the port was told \($0)") }, textBefore: unasked
         ) { request in
             landedAsSent(request)
         }
@@ -382,7 +382,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
         let seen = Seen()
         let told = Told()
         let us = try OwnProcess.identity()
-        let port = try InsertionPort(portName: name, senders: us, build: aBuild, queue: DispatchQueue(label: name), told: told.record) { request in
+        let port = try InsertionPort(portName: name, senders: us, build: aBuild, queue: DispatchQueue(label: name), told: told.record, textBefore: unasked) { request in
             seen.record(request)
             return landedAsSent(request)
         }
@@ -405,7 +405,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
         let probe = try await Probe.signed(as: "ai.promptctl.low-talker.test.probe")
         defer { try? FileManager.default.removeItem(at: probe.url) }
         let port = try InsertionPort(
-            portName: name, senders: probe.identity, build: aBuild, queue: DispatchQueue(label: name), told: { Issue.record("told \($0)") }
+            portName: name, senders: probe.identity, build: aBuild, queue: DispatchQueue(label: name), told: { Issue.record("told \($0)") }, textBefore: unasked
         ) { request in
             seen.record(request)
             return landedAsSent(request)
@@ -425,7 +425,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
         let probe = try await Probe.signed(as: "ai.promptctl.low-talker.test.probe")
         defer { try? FileManager.default.removeItem(at: probe.url) }
         let required = PeerIdentity.signed(identifier: "ai.promptctl.low-talker.test.app", certificate: probe.certificate)
-        let port = try InsertionPort(portName: name, senders: required, build: aBuild, queue: DispatchQueue(label: name), told: told.record) {
+        let port = try InsertionPort(portName: name, senders: required, build: aBuild, queue: DispatchQueue(label: name), told: told.record, textBefore: unasked) {
             landedAsSent($0)
         }
 
@@ -465,7 +465,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
     func anInputMethodOfAnotherBuildTakesTheWords(said: Build?) async throws {
         let name = aPortNobodyElseUses()
         let seen = Seen()
-        let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: said, queue: DispatchQueue(label: name), told: { _ in }) { request in
+        let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: said, queue: DispatchQueue(label: name), told: { _ in }, textBefore: unasked) { request in
             seen.record(request)
             return landedAsSent(request)
         }
@@ -590,7 +590,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
         // Resumed before the port goes, because a suspended queue released is a crash; the
         // port then drains and answers what was queued, to nobody.
         defer { held.resume() }
-        let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: held, told: { _ in }) {
+        let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: held, told: { _ in }, textBefore: unasked) {
             landedAsSent($0)
         }
 
@@ -651,7 +651,7 @@ private func landedAsSent(_ request: InsertRequest) -> InsertionAnswer {
         // port's queue, and no longer than the case needs it. [LAW:no-ambient-temporal-coupling]
         let done = DispatchSemaphore(value: 0)
         defer { done.signal() }
-        let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name), told: { _ in }) { request in
+        let port = try InsertionPort(portName: name, senders: try OwnProcess.identity(), build: aBuild, queue: DispatchQueue(label: name), told: { _ in }, textBefore: unasked) { request in
             done.wait()
             return landedAsSent(request)
         }

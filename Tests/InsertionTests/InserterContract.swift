@@ -51,7 +51,7 @@ import Testing
         let probe = try await Probe.signed(as: "ai.promptctl.low-talker.test.probe")
         defer { try? FileManager.default.removeItem(at: probe.url) }
         let port = try InsertionPort(
-            portName: name, senders: probe.identity, build: aBuild, queue: DispatchQueue(label: name), told: { Issue.record("told \($0)") }
+            portName: name, senders: probe.identity, build: aBuild, queue: DispatchQueue(label: name), told: { Issue.record("told \($0)") }, textBefore: unasked
         ) { _ in answer }
         let real = try await Probe.send(Self.text, to: name, answeredBy: try OwnProcess.identity(), from: probe.url)
         withExtendedLifetime(port) {}

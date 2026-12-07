@@ -52,19 +52,21 @@ public final class InsertionPort: Sendable {
         }
     }
 
-    /// Hosts the insert port, admitting the app and nobody else, and answering each greeting
-    /// with `build`, this input method's own, or with none when its bundle carries none.
-       ///
+    /// Hosts the insert port, admitting the app and nobody else, answering each greeting
+    /// with `build`, this input method's own, or with none when its bundle carries none, each
+    /// asking for the text before the cursor with `textBefore`, and each insert with `answer`.
+    ///
     /// `async` because admitting means verifying this process's own signature, which
     /// `signedLikeThisProcess` runs off the caller's actor; see there for why.
     public convenience init(
         build: Build?, queue: DispatchQueue,
         told: @escaping @Sendable (Event) -> Void,
+        textBefore: @escaping @Sendable () -> TextBefore,
         answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer
     ) async throws(PortNotHosted) {
         let senders: PeerIdentity
         do throws(PeerIdentity.Unreadable) { senders = try await .signedLikeThisProcess(identifier: AppIdentity.bundleIdentifier) } catch { throw .noRequirement(error) }
-        try self.init(portName: AppIdentity.inputMethodPortName, senders: senders, build: build, queue: queue, told: told, answer: answer)
+        try self.init(portName: AppIdentity.inputMethodPortName, senders: senders, build: build, queue: queue, told: told, textBefore: textBefore, answer: answer)
     }
 
     /// Under a name and a requirement someone else chose, which is how a test hosts one
@@ -72,24 +74,34 @@ public final class InsertionPort: Sendable {
     convenience init(
         portName: String, senders: PeerIdentity, build: Build?, queue: DispatchQueue,
         told: @escaping @Sendable (Event) -> Void,
+        textBefore: @escaping @Sendable () -> TextBefore,
         answer: @escaping @Sendable (InsertRequest) -> InsertionAnswer
     ) throws(PortNotHosted) {
         try self.init(portName: portName, queue: queue, told: told) { request in
+            // Admitted before anything is read or answered: the text before the cursor is the
+            // person's words, and goes to this installation's app alone. [LAW:single-enforcer]
             do throws(PeerIdentity.NotAdmitted) {
                 try senders.admits(request.sender)
             } catch {
                 told(.turnedAway(pid: request.sender.pid, because: error, required: senders))
                 return Wire.answer(.refused(.senderIsNotThisInstallationsApp))
             }
+            switch request.id {
             // The greeting is answered with the build: the sender has been admitted. An app from
             // before builds of either end took each other's words compares it with its own.
             // The input method keeps no copy of the app's state; it asks for each thing it
             // needs. [LAW:single-enforcer]
-            guard request.id != Wire.greeting else { return Wire.said(build) }
+            case Wire.greeting:
+                return Wire.said(build)
+            // The asking carries nothing, so bytes beside it are no asking this build reads.
+            case Wire.textBefore:
+                return Wire.textBefore((request.payload ?? Data()).isEmpty ? textBefore() : .refused(.requestWasNotReadable))
             // Bytes that are not a request are answered, never dropped: a sender that hears
             // nothing waits out its timeout and learns nothing. [LAW:no-silent-failure]
-            let asked = request.payload.flatMap(Wire.request(of:))
-            return Wire.answer(asked.map(answer) ?? .refused(.requestWasNotReadable))
+            default:
+                let asked = request.payload.flatMap(Wire.request(of:))
+                return Wire.answer(asked.map(answer) ?? .refused(.requestWasNotReadable))
+            }
         }
     }
 

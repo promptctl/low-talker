@@ -414,6 +414,55 @@ import Testing
         #expect(await field.text.isEmpty)
     }
 
+    /// Through the main queue, as the insert port asks: the text before the selection, as a
+    /// dictation there would be fitted after it, said in counts, and nothing in the field changed.
+    @Test func aReadAnswersTheTextBeforeTheSelection() async throws {
+        let field = FakeTextInputClient(holding: "Dear Sam. Hello")
+        await field.select(NSRange(location: 10, length: 5))
+        let cursor = try await field.cursor()
+        let committer = Committer(reading: .seconds(20)) { ended in Issue.record("a read was told as an insert: \(ended)") }
+
+        let read = await onAThreadOfItsOwn { committer.textBefore { InFront.seen(.success(cursor)) } }
+
+        #expect(read.answer == .read("Dear Sam. "))
+        #expect(read.description == "text before the cursor: read 10 characters, \(Self.seenLine)")
+        #expect(await field.text == "Dear Sam. Hello")
+    }
+
+    /// A read is refused where an insert would be, by the one decision of what is in front.
+    @Test func aReadIsRefusedWhereAnInsertWouldBe() async {
+        let committer = Committer(reading: .seconds(20)) { _ in }
+        let read = await onAThreadOfItsOwn { committer.textBefore { InFront.seen(.failure(.noTextFieldHasFocus)) } }
+        #expect(read.answer == .refused(.noTextFieldHasFocus))
+    }
+
+    /// While something else holds the main queue, the port answers busy at the read's bound, and the
+    /// main actor, reaching the read after that, asks no app.
+    @Test func aReadTheMainActorDoesNotReachInTimeIsBusyAndAsksNoApp() async {
+        let decided = OSAllocatedUnfairLock(initialState: 0)
+        let committer = Committer(reading: .milliseconds(50)) { _ in }
+        let held = DispatchSemaphore(value: 0)
+        let released = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            held.signal()
+            released.wait()
+        }
+
+        let read = await onAThreadOfItsOwn {
+            held.wait()
+            defer { released.signal() }
+            return committer.textBefore {
+                decided.withLock { $0 += 1 }
+                return InFront.seen(.failure(.noTextFieldHasFocus))
+            }
+        }
+        await MainActor.run {}
+
+        #expect(read.answer == .refused(.inputMethodIsBusy))
+        #expect(read.description == "text before the cursor: refused inputMethodIsBusy, without knowing what is in front, since the main thread did not reach the read in time")
+        #expect(decided.withLock { $0 } == 0)
+    }
+
     // MARK: under every profile, measured and possible
 
     /// `request` sent to `field` through an assembled process, as an insert arriving on the port

@@ -293,7 +293,7 @@ private func inVirtualTime<T: Sendable>(_ body: sending @escaping (HostClock, En
     /// The protocol's one-clip form is a batch hold.
     @Test func aClipAloneIsAOneClipUtterance() async throws {
         let ear = fixedEar(heard: "hi")
-        let transcription = try await ear.transcribe(BenchDirectory.tone, expecting: .empty)
+        let transcription = try await ear.transcribe(BenchDirectory.tone, expecting: .empty, following: "")
         #expect(transcription.transcript.text == "hi")
         #expect(ear.utterances.map(\.clips) == [1])
     }

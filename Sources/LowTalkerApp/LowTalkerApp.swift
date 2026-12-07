@@ -585,6 +585,7 @@ public final class LowTalkerApp {
             // events must be stamped on: a feed on another is a composition built wrong, and
             // `start(feeding:)` traps on it.
             executor: Executor(insertingThrough: inserter, clock: ports.clock),
+            field: inserter,
             hold: hold,
             sessions: loopTurn,
             recovery: keptSpeech,

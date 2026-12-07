@@ -465,7 +465,8 @@ public enum InsertFailure: Error, Equatable, Sendable, InsertWarning {
 /// The wire, which is the one place either half turns a value into bytes or back.
 ///
 /// Messages cross it told apart by their Mach id: the greeting, empty, which the input
-/// method answers with its build once it has admitted the sender; the words; and, the other
+/// method answers with its build once it has admitted the sender; the words; the asking for the
+/// text before the cursor; and, the other
 /// way, a cursor the input method was just given focus in, carrying its build, which nobody
 /// answers, and the two questions it asks about a Return it holds, which the app does.
 /// [LAW:single-enforcer]
@@ -498,6 +499,9 @@ enum Wire {
     static let owed: mach_msg_id_t = 6
     static let settled: mach_msg_id_t = 7
     static let escape: mach_msg_id_t = 11
+    /// The app asking the input method for the text before the cursor, with nothing to say beside
+    /// the asking, and answered with a `TextBefore`.
+    static let textBefore: mach_msg_id_t = 12
 
     /// The first byte of every request, and one no UTF-8 text contains. An input method built
     /// when a request was its bare text, still running past an install, reads this as bytes
@@ -570,6 +574,13 @@ enum Wire {
         guard let answer = try? JSONDecoder().decode([String: Reason].self, from: data), answer.count == 1 else { return nil }
         return answer["refused"]?._0
     }
+
+    static func textBefore(_ answer: TextBefore) -> Data { try! JSONEncoder().encode(answer) }
+
+    /// [LAW:parse-dont-validate] A text-before answer, or nothing at all. An input method from
+    /// before it was asked refuses the asking as an insert it cannot read, and that refusal is
+    /// written as this answer's refusal is, so it reads as one.
+    static func textBefore(of data: Data) -> TextBefore? { try? JSONDecoder().decode(TextBefore.self, from: data) }
 
     static func overrun(_ overrun: Overrun) -> Data { try! JSONEncoder().encode(overrun) }
 

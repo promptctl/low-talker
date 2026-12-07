@@ -450,6 +450,15 @@ public final class Client: CustomStringConvertible {
         }
     }
 
+    /// The text before the selection, as a dictation here would be fitted after it, or why the field
+    /// cannot be read: said in counts, as every read is.
+    func textBefore() -> TextBefore {
+        switch Commit.textBefore(against: read(reaching: 0), after: run) {
+        case .success(let text): .read(text)
+        case .failure(let reason): .unreadable(reason.description)
+        }
+    }
+
     /// Makes `commit`: its text into the client, at its range.
     func commit(_ commit: Commit) {
         client.insertText(commit.text, replacementRange: commit.replacementRange)

@@ -52,6 +52,12 @@ import Testing
         #expect(try await Self.subject(RefusingLate()).disagreements(with: .aRefusedVocabularyHearsNothing) != [])
     }
 
+    /// An engine that says it follows text it was never given is told so: of the empty text, of
+    /// one shorter than its claim, and under a vocabulary it refuses.
+    @Test func anEngineThatClaimsMoreThanTheTextFollowedDisagrees() async throws {
+        #expect(try await Self.subject(Overclaiming()).disagreements(with: .theTextFollowedIsCountedWithinIt).count == 3)
+    }
+
     @Test func anEngineThatIgnoresTurnsDisagrees() async throws {
         #expect(try await Self.subject(Turnless()).disagreements(with: .aServedDecodeWaitsForTheHold) != [])
         #expect(try await Self.subject(Turnless()).disagreements(with: .aServedCallerCancelledWhileWaitingFailsCancelled) != [])
@@ -60,17 +66,17 @@ import Testing
     /// The fake fails the test that configures it as an engine that cannot exist.
     @Test func theFakeRefusesConfirmedWordsThatShrink() async throws {
         let engine = FakeTranscriber(confirming: { samples in Transcript(typed: samples.count > 1_600 ? " one" : " one two") }) { _ in Self.words }
-        await withKnownIssue { _ = try? await engine.transcribe(Buffers.stream(Self.speech), expecting: .empty, partial: { _ in }) }
+        await withKnownIssue { _ = try? await engine.transcribe(Buffers.stream(Self.speech), expecting: .empty, following: "", partial: { _ in }) }
     }
 
     @Test func theFakeRefusesAFinalThatDoesNotOpenWithItsConfirmedWords() async throws {
         let engine = FakeTranscriber(confirming: { _ in Transcript(typed: " two") }) { _ in Self.words }
-        await withKnownIssue { _ = try? await engine.transcribe(Self.speech, expecting: .empty) }
+        await withKnownIssue { _ = try? await engine.transcribe(Self.speech, expecting: .empty, following: "") }
     }
 
     @Test func theFakeRefusesAVocabularyRefusedAfterHearing() async throws {
         let engine = FakeTranscriber { _ throws(TranscriptionFailure) in throw .vocabulary(.tooLong(tokens: 300, limit: 224)) }
-        await withKnownIssue { _ = try? await engine.transcribe(Self.speech, expecting: Self.refused) }
+        await withKnownIssue { _ = try? await engine.transcribe(Self.speech, expecting: Self.refused, following: "") }
     }
 }
 
@@ -86,7 +92,7 @@ private enum Buffers {
 
 /// Confirms two words, then one.
 private struct Shrinking: Transcriber {
-    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, following: String, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
         var passes = 0
         for await _ in audio {
             passes += 1
@@ -94,30 +100,48 @@ private struct Shrinking: Transcriber {
         }
         return Transcription(transcript: EngineContractTests.words, quiet: .none)
     }
+
+    func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 0 }
 }
 
 /// Confirms a word its final does not begin with.
 private struct Unopened: Transcriber {
-    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, following: String, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
         for await _ in audio {
             partial(Partial(confirmed: Transcript(typed: " two"), tentative: Transcript(words: []), repunctuated: 0, unread: nil))
         }
         return Transcription(transcript: EngineContractTests.words, quiet: .none)
     }
+
+    func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 0 }
 }
 
 /// Hears the audio out before refusing the vocabulary.
 private struct RefusingLate: Transcriber {
-    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, following: String, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
         for await _ in audio {}
         throw .vocabulary(.tooLong(tokens: 300, limit: 224))
     }
+
+    func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 0 }
+}
+
+/// Says it follows more of the text than any field gives it, under any vocabulary.
+private struct Overclaiming: Transcriber {
+    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, following: String, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+        for await _ in audio {}
+        return Transcription(transcript: EngineContractTests.words, quiet: .none)
+    }
+
+    func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 1_000 }
 }
 
 /// Answers at once, whoever holds the engine.
 private struct Turnless: Transcriber {
-    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
+    func transcribe(_ audio: some AsyncSequence<AudioClip, Never> & Sendable, expecting vocabulary: Vocabulary, following: String, partial: @escaping @Sendable (Partial) -> Void) async throws(TranscriptionFailure) -> Transcription {
         for await _ in audio {}
         return Transcription(transcript: EngineContractTests.words, quiet: .none)
     }
+
+    func followed(_ following: String, expecting vocabulary: Vocabulary) -> Int { 0 }
 }

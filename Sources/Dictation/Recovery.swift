@@ -158,7 +158,8 @@ public final class Recovery {
         let began = clock.now
         let transcription: Transcription
         do throws(TranscriptionFailure) {
-            transcription = try await engine.transcribe(Self.audio(samples), expecting: vocabulary, partial: { _ in })
+            // Read again for whichever cursor arrives next, so it follows no field's text.
+            transcription = try await engine.transcribe(Self.audio(samples), expecting: vocabulary, following: "", partial: { _ in })
         } catch {
             switch error {
             case .cancelled:

@@ -111,6 +111,9 @@ public final class Dictation {
             public let duringPress: DuringPress
             public let unread: Partial.Unread?
             public let capture: CapturedAudio.Reading
+            /// How much of the field's text before the cursor the engine was told, nil when the
+            /// field was never read: no engine was there to hear the press.
+            public let following: Following?
             /// How many characters of the field's own its inserts took the place of, however it
             /// ended, a cancel that put them back included: what `stillReplaced` is read from.
             let replaced: Int
@@ -135,14 +138,31 @@ public final class Dictation {
 
         /// [LAW:nothing-unseen] What the press's line says however the press came out: what it
         /// showed while the key was down, the passes the engine failed to read, so a press that
-        /// failed counts them as one inserted does, and what its microphone delivered. A failure
-        /// is told by its facts alone: a reading's failure can carry the words.
+        /// failed counts them as one inserted does, how much of the field's text it followed,
+        /// and what its microphone delivered. A failure is told by its facts alone: a reading's
+        /// failure can carry the words, and the field's text is the person's.
         public var record: String {
             let microphone = "microphone: \(self.microphone)"
             return opened.map { opened in
                 let unread = opened.unread.map { "\(counted($0.passes, "pass", "passes")) the engine failed to read, the latest as \($0.latest.account.facts)" } ?? "0 passes the engine failed to read"
-                return "\(opened.duringPress), \(unread); \(microphone)"
+                return "\(opened.duringPress), \(unread), \(opened.following.map(\.description) ?? "the field was not read"); \(microphone)"
             } ?? microphone
+        }
+    }
+
+    /// How much of the text before the cursor a press's engine was told, in counts, never the
+    /// text: it is the person's words.
+    public enum Following: Sendable, Equatable, CustomStringConvertible {
+        /// The engine was told `followed` characters of the `of` before the cursor.
+        case told(followed: Int, of: Int)
+        /// No text was read, and why: the press was heard as if the field were empty.
+        case unread(NoTextBefore)
+
+        public var description: String {
+            switch self {
+            case let .told(followed, before): "followed \(followed) of the \(counted(before, "character", "characters")) before the cursor"
+            case .unread(let why): "followed nothing before the cursor, because \(why)"
+            }
         }
     }
 
@@ -216,6 +236,8 @@ public final class Dictation {
             var words = 0
             var provenance = Provenance()
             var reported = false
+            /// How much of the field's text the engine was told, set once by the decode.
+            var following: Following?
         }
 
         /// What the press's inserts did with its words, from facts recorded as each is answered, so
@@ -266,6 +288,10 @@ public final class Dictation {
         private let read: AsyncStream<Void>.Continuation
         /// A wake for each pass, for whoever shows what the press has read; ends with `wakes`.
         let reads: AsyncStream<Void>
+        private let began: AsyncStream<Void>.Continuation
+        /// Ends once the press's turn on the loop's queue has begun, which is once every earlier
+        /// press's words are placed: where the field is read for the text this press follows.
+        let turn: AsyncStream<Void>
 
         init(since keyDown: HostTime, on clock: HostClock) {
             self.keyDown = keyDown
@@ -273,6 +299,12 @@ public final class Dictation {
             state = Mutex(State())
             (wakes, wake) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
             (reads, read) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+            (turn, began) = AsyncStream.makeStream()
+        }
+
+        /// The press's turn on the loop's queue has begun.
+        func inTurn() {
+            began.finish()
         }
 
         /// Everything the latest pass read, confirmed then tentative.
@@ -295,6 +327,15 @@ public final class Dictation {
         /// The microphone is open, and `missing` reads what its audio already lacks.
         func hearing(missing: @escaping @MainActor @Sendable () -> CapturedAudio.Loss?) {
             state.withLock { $0.missing = missing }
+        }
+
+        /// How much of the field's text the decode told the engine: nil until it read the field.
+        var following: Following? {
+            state.withLock { $0.following }
+        }
+
+        func followed(_ following: Following) {
+            state.withLock { $0.following = following }
         }
 
         func heard(_ partial: Partial) {
@@ -548,7 +589,7 @@ public final class Dictation {
         let streaming: Streaming
 
         var opened: Report.Opened {
-            Report.Opened(duringPress: duringPress, unread: streaming.unread, capture: capture,
+            Report.Opened(duringPress: duringPress, unread: streaming.unread, capture: capture, following: streaming.following,
                           replaced: streaming.landed.performed.compactMap(\.replaced).joined().count)
         }
     }
@@ -575,6 +616,7 @@ public final class Dictation {
     private let engine: @MainActor () throws(EngineUnavailable) -> Engine
     private let turns: EngineTurns
     private let executor: Executor
+    private let field: any TextBeforeReader
     /// [LAW:one-source-of-truth] The press is timed on the clock its inserts are acknowledged on,
     /// so no figure of a press subtracts a moment of one clock from a moment of another.
     var clock: HostClock { executor.clock }
@@ -611,12 +653,14 @@ public final class Dictation {
     /// activity each time it changes: a press beginning or ending, a pass reading the open
     /// press, an outcome reported. `sessions` is the loop's turn, shared with `recovery`, which
     /// keeps the speech of a press whose engine failed under it and hands the words it is read
-    /// into to `hold` in that turn.
+    /// into to `hold` in that turn. `field` is read for the text before the cursor as each press's
+    /// decode takes the engine, and the press is heard following it.
     public init(
         capture: AudioCapture,
         engine: @escaping @MainActor () throws(EngineUnavailable) -> Engine,
         turns: EngineTurns,
         executor: Executor,
+        field: any TextBeforeReader,
         hold: Hold,
         sessions: SerialQueue,
         recovery: Recovery,
@@ -627,6 +671,7 @@ public final class Dictation {
         self.engine = engine
         self.turns = turns
         self.executor = executor
+        self.field = field
         self.hold = hold
         self.sessions = sessions
         self.recovery = recovery
@@ -921,9 +966,19 @@ public final class Dictation {
     /// audio unheard, which is all that is left of what was said: it is read to the end of the
     /// press and handed back in the failure as `PressUnheard`, for `hear` to keep, and not dropped
     /// with the stream. The hold is let go first, since there is no engine to serve anyone with.
+    ///
+    /// The press is heard following the text its words will land after: the field's before the
+    /// cursor, then the held words its first insert carries ahead of its own. The field is read
+    /// once the engine is there and the press's turn on the loop's queue has begun, so every
+    /// earlier press's words are in it, and no insert of this loop is on its way to the input
+    /// method as it answers. A field with no text to follow is heard as an empty one, and the
+    /// press's record says why; it says how much of the text the engine was told however the
+    /// decode ends. [LAW:no-ambient-temporal-coupling] [LAW:dataflow-not-control-flow]
     private func decode(_ audio: AsyncStream<AudioClip>, on hearing: @escaping Engine, expecting vocabulary: Vocabulary, into streaming: Streaming, releasing hold: EngineHold) -> Task<Decoded, Never> {
         let before = latestDecode
         let clock = clock
+        let field = field
+        let holding = self.hold
         let decode = Task {
             _ = await before?.value
             let engine: any Transcriber
@@ -935,9 +990,16 @@ public final class Dictation {
                 let unheard = PressUnheard(cause: error, speech: UnheardSpeech(said: .now, vocabulary: vocabulary.terms.map(\.text), samples: samples))
                 return Decoded(transcription: .failure(Failed(unheard)), at: clock.now, displaced: displaced)
             }
+            for await _ in streaming.turn {}
+            let following = await field.textBefore().map { $0 + (holding.held?.offered?.words.text ?? "") }
+            let told: Following = switch following {
+            case .success(let text): .told(followed: engine.followed(text, expecting: vocabulary), of: text.count)
+            case .failure(let why): .unread(why)
+            }
+            streaming.followed(told)
             let transcription = await Result { () async throws(Failed) in
                 do throws(TranscriptionFailure) {
-                    return try await engine.transcribe(audio, expecting: vocabulary) { streaming.heard($0) }
+                    return try await engine.transcribe(audio, expecting: vocabulary, following: (try? following.get()) ?? "") { streaming.heard($0) }
                 } catch { throw Failed(error) }
             }
             streaming.decoded()
@@ -955,6 +1017,7 @@ public final class Dictation {
     /// listening, and what it was told is what this returns, unless a later insert landed.
     /// Words that one could not account for stay the hold's to warn of.
     private func commit(_ streaming: Streaming) async -> InsertFailure? {
+        streaming.inTurn()
         var unplaced: InsertFailure?
         for await _ in streaming.wakes {
             guard let run = streaming.take() else { continue }
