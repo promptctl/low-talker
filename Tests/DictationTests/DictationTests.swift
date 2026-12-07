@@ -929,7 +929,7 @@ let failedInserts: [FailedInsert] = Refusal.allCases.map { FailedInsert(failure:
         #expect(session.keyUpToTranscript == .milliseconds(30))
         #expect(session.performed.map(\.since) == [.down, .up])
         #expect(session.performed.map(\.acknowledged) == [.milliseconds(150) + Rig.spoken(2), .milliseconds(50)])
-        #expect("\(session)".contains("30 ms after key-up (delivered 30 ms after it;"))
+        #expect("\(session)".contains("30 ms after key-up (a final pass, delivered 30 ms after it;"))
     }
 
     /// A press whose engine read nothing before the key came up says so, rather than

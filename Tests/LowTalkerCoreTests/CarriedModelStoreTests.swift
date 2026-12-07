@@ -2,9 +2,6 @@ import Foundation
 import LowTalkerCore
 import Testing
 
-private let repository = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-
 /// Every bundle carries its model in its resources, and the app loads it from the store it
 /// finds there.
 @Suite struct CarriedModelStoreTests {

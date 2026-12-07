@@ -92,11 +92,11 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         EncodedFrames(first: first, frames: (first..<first + count).map { EncodedFrame(features: [Float($0 * ParakeetWindow.frameSamples)]) })
     }
 
-    /// One decode of `count` frames over `network` from the utterance's start.
+    /// One decode of `count` frames over `network` from the utterance's start, all of it committed.
     static func decode(_ network: ScriptedNetwork, frames count: Int) throws -> (tokens: [TDTDecoding.EmittedToken], frontier: TDTDecoding.Frontier, facts: ParakeetPassFacts) {
         var facts = ParakeetPassFacts()
-        let (tokens, frontier) = try TDTDecoding(network: network).decode(Self.frames(count), from: .start(network), facts: &facts)
-        return (tokens, frontier, facts)
+        let decoded = try TDTDecoding(network: network).decode(Self.frames(count), from: .start(network), committingBefore: count, facts: &facts)
+        return (decoded.committed, decoded.frontier, facts)
     }
 
     /// A token is emitted at its frame and fed to the predictor; a blank is not; decoding starts
@@ -131,10 +131,10 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         #expect(decoded.facts.forcedAdvances == 2)
     }
 
-    /// The tokens of a decode stopped at any frame and resumed from the frontier it left are the
-    /// tokens of one decode, and so is where they stop, as a stream's passes decode an utterance:
-    /// a token whose duration runs past where the first decode stopped carries its frontier past
-    /// it, and two tokens on one frame stay on it.
+    /// A decode committing before any frame reads the tokens of one decode, and resumed from the
+    /// frontier it committed to, it reads on to the tokens of one decode, and so is where they
+    /// stop, as a stream's passes decode an utterance: a token whose duration runs past the
+    /// boundary carries its frontier past it, and two tokens on one frame stay on it.
     @Test func resumingAtAnyFrameDecodesAsOneDecode() throws {
         let network = ScriptedNetwork(spoken: [1_280: (300, 4), 7_680: (301, 0), 7_681: (305, 2), 11_520: (302, 1)])
         let whole = try Self.decode(network, frames: 12)
@@ -142,16 +142,17 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         for stop in 0...12 {
             var facts = ParakeetPassFacts()
             let decoding = TDTDecoding(network: network)
-            let first = try decoding.decode(Self.frames(12).before(stop), from: .start(network), facts: &facts)
-            let rest = try decoding.decode(Self.frames(12), from: first.frontier, facts: &facts)
-            #expect(first.tokens + rest.tokens == whole.tokens, "stopped at frame \(stop)")
-            #expect(rest.frontier == whole.frontier, "stopped at frame \(stop)")
+            let first = try decoding.decode(Self.frames(12), from: .start(network), committingBefore: stop, facts: &facts)
+            #expect(first.committed + first.tentative == whole.tokens, "committed before frame \(stop)")
+            let rest = try decoding.decode(Self.frames(12), from: first.frontier, committingBefore: 12, facts: &facts)
+            #expect(first.committed + rest.committed == whole.tokens, "committed before frame \(stop)")
+            #expect(rest.frontier == whole.frontier, "committed before frame \(stop)")
         }
     }
 
-    /// A decode leaves the frontier its last token left, not the frame it stopped reading at, so
-    /// the blanks after that token are read again by the decode that resumes; one that emitted
-    /// nothing leaves the frontier it started from.
+    /// A decode leaves the frontier its last committed token left, not the boundary, so the blanks
+    /// after that token are read again by the decode that resumes; one that committed nothing
+    /// leaves the frontier it started from.
     @Test func theFrontierIsWhereTheLastTokenLeftTheDecode() throws {
         let decoded = try Self.decode(ScriptedNetwork(spoken: [2_560: (300, 1)]), frames: 8)
         #expect(decoded.frontier.frame == 3)
@@ -159,18 +160,44 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         #expect(try Self.decode(network, frames: 8).frontier == .start(network))
     }
 
-    /// A duration that runs past where a decode stops carries its frontier past it: resumed, the
-    /// joint is asked nothing about the frames it covers.
-    @Test func aDurationCarriesTheFrontierPastWhereADecodeStops() throws {
+    /// A decode asks the joint about each frame once: the blanks between its last committed token
+    /// and the boundary, which the next decode reads again, are read once in this one.
+    @Test func aDecodeReadsEachFrameOnce() throws {
+        let network = ScriptedNetwork(spoken: [2_560: (300, 1)])
+        var facts = ParakeetPassFacts()
+        let decoded = try TDTDecoding(network: network).decode(Self.frames(8), from: .start(network), committingBefore: 6, facts: &facts)
+        #expect(decoded.committed.map(\.id) == [300])
+        #expect(decoded.frontier.frame == 3)
+        #expect(network.log.handed.withLock { $0.count } == 8)
+        #expect(facts.blanks == 7)
+    }
+
+    /// A duration that runs past the boundary carries the frontier past it: resumed, the joint is
+    /// asked nothing about the frames it covers.
+    @Test func aDurationCarriesTheFrontierPastTheBoundary() throws {
         let network = ScriptedNetwork(spoken: [1_280: (300, 4)])
         var facts = ParakeetPassFacts()
         let decoding = TDTDecoding(network: network)
-        let first = try decoding.decode(Self.frames(6).before(2), from: .start(network), facts: &facts)
+        let first = try decoding.decode(Self.frames(6), from: .start(network), committingBefore: 2, facts: &facts)
         #expect(first.frontier.frame == 5)
         let asked = network.log.handed.withLock { $0.count }
-        _ = try decoding.decode(Self.frames(6), from: first.frontier, facts: &facts)
+        _ = try decoding.decode(Self.frames(6), from: first.frontier, committingBefore: 6, facts: &facts)
         // Frame 1 emits and covers frames 2 through 4; only frame 5 is left to ask about.
         #expect(network.log.handed.withLock { $0.count } == asked + 1)
+    }
+
+    /// A frame emits at most `maxSymbolsPerFrame` tokens however many passes decode it: a pass
+    /// that hears more on a frame than the pass before it emits only what the frame has left.
+    @Test func aFrameEmitsItsMostTokensAcrossPasses() throws {
+        let quiet = ScriptedNetwork(spoken: [0: (300, 0)])
+        var facts = ParakeetPassFacts()
+        let first = try TDTDecoding(network: quiet).decode(Self.frames(2), from: .start(quiet), committingBefore: 1, facts: &facts)
+        #expect(first.committed.map(\.id) == [300])
+        #expect(first.frontier.frame == 0)
+        let louder = ScriptedNetwork(silence: JointStep(token: 301, probability: 0.9, duration: 0))
+        let next = try TDTDecoding(network: louder).decode(Self.frames(1), from: first.frontier, committingBefore: 1, facts: &facts)
+        #expect(next.committed.count == ParakeetWindow.maxSymbolsPerFrame - 1)
+        #expect(next.frontier.frame == 1)
     }
 
     /// A hold that wants the engine cancels a decode between frames.
@@ -237,7 +264,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
         for count in 0...tokens.count {
             let part = try vocabulary.spoken(Array(tokens.prefix(count)))
             #expect(Array(part.dropLast()) == Array(whole.prefix(max(0, part.count - 1))))
-            #expect(part.last.map { whole[part.count - 1].starts(with: $0) } ?? true)
+            #expect(part.last.map { whole[part.count - 1].tokens.starts(with: $0.tokens) } ?? true)
         }
     }
 
@@ -321,7 +348,7 @@ let vocabulary = try! ParakeetVocabulary(pieces: (0..<ParakeetWindow.blank).map 
 
 /// A frontier at `frame`, with nothing predicted: what `ParakeetHearing` carries, not reads.
 private func frontier(_ frame: Int) -> TDTDecoding.Frontier {
-    TDTDecoding.Frontier(frame: frame, prediction: Prediction(features: []), state: PredictorState(hidden: [], cell: []))
+    TDTDecoding.Frontier(frame: frame, prediction: Prediction(features: []), state: PredictorState(hidden: [], cell: []), emitted: 0)
 }
 
 /// A token at `frame`.
@@ -403,40 +430,38 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
         try ParakeetReader(network: network ?? ScriptedNetwork(spoken: spoken), vocabulary: vocabulary, spotter: spotter, tokenizer: spotterTokenizer)
     }
 
-    /// The speech as a pass is handed it during the hold: the `arrived` samples so far, then the
-    /// silence standing in for the hangover still to come.
-    static func holding(_ samples: [Float], arrived: Int) -> Utterance.Speech {
-        Utterance.Speech(samples: Array(samples.prefix(arrived)) + Array(repeating: 0, count: Utterance.hangover), arrived: arrived, ended: false, timeline: Timeline())
-    }
-
-    static func ended(_ samples: [Float]) -> Utterance.Speech {
-        Utterance.Speech(samples: samples, arrived: samples.count, ended: true, timeline: Timeline())
-    }
-
-    /// The hearing passes every `step` samples during the hold leave, then the last pass's.
-    static func passes(_ reader: ParakeetReader, every step: Int, terms: [SpelledTerm] = []) throws -> [ParakeetHearing] {
-        var heard = [ParakeetHearing(from: reader.start)]
-        for arrived in stride(from: step, to: clip.count, by: step) {
-            heard.append(try reader.read(holding(clip, arrived: arrived), from: heard.last!, spotting: terms))
-        }
-        heard.append(try reader.read(ended(clip), from: heard.last!, spotting: terms))
-        return heard
-    }
-
     /// However the hold cuts the speech into passes, the transcript is the one a single pass over
     /// the whole of it reads, word for word and time for time; and confirmed words only grow, so
     /// every partial's open the transcript and no word is heard twice.
     @Test(arguments: [1_600, 5_920, 64_000])
     func passesReadTheTranscriptOnePassReads(every step: Int) throws {
         let reader = try Self.reader()
-        let batch = try reader.read(Self.ended(Self.clip), from: ParakeetHearing(from: reader.start), spotting: []).transcript
+        let batch = try ParakeetSchedule.batch(Self.clip, by: reader)
         #expect(batch.text == " one fourteen two. three one two three four")
-        let heard = try Self.passes(reader, every: step)
+        let heard = try ParakeetSchedule.streamed(Self.clip, every: step, by: reader)
         #expect(heard.last?.transcript == batch)
         for (earlier, later) in zip(heard, heard.dropFirst()) {
             #expect(later.confirmed.starts(with: earlier.confirmed))
         }
         #expect(batch.words.starts(with: try #require(heard.last).confirmed))
+    }
+
+    /// A term the spotter hears is heard once however the hold cuts the speech into passes: a pass
+    /// finds it again only while it is unconfirmed, and once it is confirmed no pass reads its
+    /// frames for a term again. The right context is short, so the term is confirmed while passes
+    /// over the speech after it are still to come.
+    @Test(arguments: [1_600, 5_920])
+    func aSpottedTermIsHeardOnceHoweverThePassesFall(every step: Int) throws {
+        let zed = try spotterTokenizer.terms(Vocabulary([try Vocabulary.Term("Zed")]))
+        let spotter = ScriptedSpotter(said: [20 * 1_280: 5, 21 * 1_280: 5])
+        let reader = try ParakeetReader(network: ScriptedNetwork(spoken: Self.spoken), vocabulary: vocabulary, spotter: spotter, tokenizer: spotterTokenizer, rightContext: 2)
+        let batch = try ParakeetSchedule.batch(Self.clip, by: reader, spotting: zed)
+        #expect(batch.text == " one fourteen two. Zed one two three four")
+        let heard = try ParakeetSchedule.streamed(Self.clip, every: step, by: reader, spotting: zed)
+        #expect(heard.last?.transcript == batch)
+        for (earlier, later) in zip(heard, heard.dropFirst()) {
+            #expect(later.confirmed.starts(with: earlier.confirmed))
+        }
     }
 
     /// During the hold a pass commits its decode only before the right context of the audio that
@@ -445,7 +470,7 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
     @Test func aWordWithinTheRightContextOfTheArrivedAudioIsNotCommitted() throws {
         let reader = try Self.reader([2 * 1_280: (300, 1), 10 * 1_280: (301, 1), 14 * 1_280: (302, 1)])
         let arrived = 12 * 1_280 + ParakeetReader.rightContext * ParakeetWindow.frameSamples
-        let heard = try reader.read(Self.holding(Self.clip, arrived: arrived), from: ParakeetHearing(from: reader.start), spotting: [])
+        let heard = try reader.read(ParakeetSchedule.holding(Self.clip, arrived: arrived), from: ParakeetHearing(from: reader.start), spotting: [])
         #expect(heard.frontier.frame == 11)
         #expect(heard.confirmed.map(\.text) == [" one"])
         #expect(heard.unconfirmed.map(\.text) == [" two", " three"])
@@ -454,7 +479,7 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
     /// Once the utterance has ended a pass commits all of it, so the last word, however close to
     /// the end, is decoded from the frontier the passes before it carried, and kept.
     @Test func theLastPassCommitsTheWholeUtterance() throws {
-        let heard = try Self.passes(Self.reader(), every: 1_600)
+        let heard = try ParakeetSchedule.streamed(Self.clip, every: 1_600, by: Self.reader())
         #expect(heard[heard.count - 2].frontier.frame <= 47)
         let last = try #require(heard.last)
         #expect(last.pending == [.init(id: 303, sample: 47 * 1_280, probability: 0.5)])
@@ -467,7 +492,7 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
     @Test func aWordHeardLaterThanTheRightContextIsKept() throws {
         let late = LateNetwork(ScriptedNetwork(spoken: [2 * 1_280: (300, 1), 10 * 1_280: (301, 1)]), lag: 8)
         let reader = try ParakeetReader(network: late, vocabulary: vocabulary, spotter: ScriptedSpotter(), tokenizer: spotterTokenizer, rightContext: 2)
-        let heard = try Self.passes(reader, every: 1_600)
+        let heard = try ParakeetSchedule.streamed(Self.clip, every: 1_600, by: reader)
         #expect(heard.last?.transcript.text == " one two")
         for (earlier, later) in zip(heard, heard.dropFirst()) {
             #expect(later.confirmed.starts(with: earlier.confirmed))
@@ -478,8 +503,8 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
     /// from that same hearing, ends where a run that never failed ends.
     @Test func aFailedPassLeavesTheHearingItStartedFrom() throws {
         let reader = try Self.reader()
-        let before = try Self.passes(reader, every: 16_000)[2]
-        let speech = Self.holding(Self.clip, arrived: 40_000)
+        let before = try ParakeetSchedule.streamed(Self.clip, every: 16_000, by: reader)[2]
+        let speech = ParakeetSchedule.holding(Self.clip, arrived: 40_000)
         let failing = try Self.reader(network: FailingNetwork(ScriptedNetwork(spoken: Self.spoken), failingJoint: 5))
         #expect(throws: TranscriptionFailure.self) { try failing.read(speech, from: before, spotting: []) }
         #expect(try failing.read(speech, from: before, spotting: []).transcript == reader.read(speech, from: before, spotting: []).transcript)
@@ -494,11 +519,11 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
         let zed = try spotterTokenizer.terms(Vocabulary([try Vocabulary.Term("Zed")]))
         let spotter = ScriptedSpotter(said: [4 * 1_280: 5, 5 * 1_280: 5])
         let told = try Self.reader(spoken, spotter: spotter)
-        #expect(try told.read(Self.ended(samples), from: ParakeetHearing(from: told.start), spotting: zed).transcript.text == " two Zed. four")
+        #expect(try told.read(ParakeetSchedule.ended(samples), from: ParakeetHearing(from: told.start), spotting: zed).transcript.text == " two Zed. four")
         #expect(spotter.log.windows.withLock { $0 } == [samples.count])
         let bare = ScriptedSpotter(said: [4 * 1_280: 5, 5 * 1_280: 5])
         let untold = try Self.reader(spoken, spotter: bare)
-        #expect(try untold.read(Self.ended(samples), from: ParakeetHearing(from: untold.start), spotting: []).transcript.text == " two three. four")
+        #expect(try untold.read(ParakeetSchedule.ended(samples), from: ParakeetHearing(from: untold.start), spotting: []).transcript.text == " two three. four")
         #expect(bare.log.windows.withLock { $0 }.isEmpty)
     }
 
@@ -518,7 +543,7 @@ private func term(_ text: String, _ first: Int, _ last: Int) -> SpottedTerm {
     @Test func aPassFailsAsItsReading() throws {
         let reader = try Self.reader([3 * 1_280: (0, 1)])
         #expect {
-            _ = try reader.read(Self.ended(Self.clip), from: ParakeetHearing(from: reader.start), spotting: [])
+            _ = try reader.read(ParakeetSchedule.ended(Self.clip), from: ParakeetHearing(from: reader.start), spotting: [])
         } throws: { error in
             if case TranscriptionFailure.unreadable(.parakeet(.controlToken(id: 0, _))) = error { true } else { false }
         }

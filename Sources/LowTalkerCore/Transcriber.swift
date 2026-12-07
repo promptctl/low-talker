@@ -41,18 +41,23 @@ public protocol Prompted: Sendable {
     ) async throws(TranscriptionFailure) -> Transcription
 }
 
-/// An utterance as the engine heard it: the words it read, and the account of the quiet
-/// around them that no pass was handed.
+/// An utterance as the engine heard it: the words it read, the account of the quiet around
+/// them that no pass was handed, and whether a pass read it after it ended.
 ///
 /// [LAW:types-are-the-program] The quiet is the utterance's, not its words': a slice of the
 /// words, a partial, or a run handed to the cursor is a Transcript, and has no quiet to lose.
 public struct Transcription: Sendable {
     public let transcript: Transcript
     public let quiet: Quiet
+    /// [LAW:nothing-unseen] Whether a pass read the utterance after it ended. When none did, the
+    /// last pass during the hold had heard all the engine hears of it, and its reading is the
+    /// transcript, so a word missing at the end was missed by that pass.
+    public let finalPass: Bool
 
-    public init(transcript: Transcript, quiet: Quiet) {
+    public init(transcript: Transcript, quiet: Quiet, finalPass: Bool) {
         self.transcript = transcript
         self.quiet = quiet
+        self.finalPass = finalPass
     }
 }
 

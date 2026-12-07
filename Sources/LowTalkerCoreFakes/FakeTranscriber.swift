@@ -205,7 +205,8 @@ public final class FakeTranscriber: Transcriber {
         if case .success(let transcript) = answered, let broken = EngineContract.ending(transcript, after: confirmed) {
             Issue.record("the fake broke the engine's contract: \(broken)")
         }
-        return Transcription(transcript: try answered.get(), quiet: quiet)
+        // The answer is read once the audio has ended.
+        return Transcription(transcript: try answered.get(), quiet: quiet, finalPass: true)
     }
 
     /// A decode on `turns` as `caller`. [LAW:single-enforcer] The turn rules are `EngineTurns`':

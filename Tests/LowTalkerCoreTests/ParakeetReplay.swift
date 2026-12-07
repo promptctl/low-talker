@@ -77,27 +77,28 @@ struct RecordedParakeet: Codable, Equatable {
 
 /// The passes a capture, a replay and a measurement all read a clip in, and the speech each is
 /// handed, with no speech gate: the clip's samples are its speech. During the hold, its first
-/// `arrived` samples every tenth of a second, as a microphone delivers them, with the silence
-/// standing in for the hangover still to come; then the whole clip, ended.
+/// `arrived` samples every `step`, a tenth of a second as a microphone delivers them unless told
+/// otherwise, with the silence standing in for the hangover still to come; then the whole clip,
+/// ended.
 enum ParakeetSchedule {
     static let step = AudioClip.sampleCount(for: 0.1)
 
-    static func passes(_ clip: [Float]) -> [Utterance.Speech] {
-        stride(from: step, to: clip.count, by: step).map(holding(clip)) + [ended(clip)]
+    static func passes(_ clip: [Float], every step: Int = Self.step) -> [Utterance.Speech] {
+        stride(from: step, to: clip.count, by: step).map { holding(clip, arrived: $0) } + [ended(clip)]
     }
 
-    static func holding(_ clip: [Float]) -> (Int) -> Utterance.Speech {
-        { arrived in Utterance.Speech(samples: Array(clip.prefix(arrived)) + Array(repeating: 0, count: Utterance.hangover), arrived: arrived, ended: false, timeline: Timeline()) }
+    static func holding(_ clip: [Float], arrived: Int) -> Utterance.Speech {
+        Utterance.Speech(arrived: Array(clip.prefix(arrived)), through: arrived + Utterance.hangover, ended: false, timeline: Timeline())
     }
 
     static func ended(_ clip: [Float]) -> Utterance.Speech {
-        Utterance.Speech(samples: clip, arrived: clip.count, ended: true, timeline: Timeline())
+        Utterance.Speech(arrived: clip, through: clip.count, ended: true, timeline: Timeline())
     }
 
     /// The hearings `reader` leaves over the passes of `clip`, the start first: the last is the
     /// streamed read.
-    static func streamed(_ clip: [Float], by reader: ParakeetReader, spotting terms: [SpelledTerm] = []) throws -> [ParakeetHearing] {
-        try passes(clip).reduce(into: [ParakeetHearing(from: reader.start)]) { heard, speech in
+    static func streamed(_ clip: [Float], every step: Int = Self.step, by reader: ParakeetReader, spotting terms: [SpelledTerm] = []) throws -> [ParakeetHearing] {
+        try passes(clip, every: step).reduce(into: [ParakeetHearing(from: reader.start)]) { heard, speech in
             heard.append(try reader.read(speech, from: heard.last!, spotting: terms))
         }
     }

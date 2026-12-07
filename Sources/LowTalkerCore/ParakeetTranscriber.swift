@@ -108,12 +108,10 @@ struct ParakeetReader: Sendable {
         do {
             let frames = EncodedFrames(first: windows[0].frames.lowerBound, frames: try EncoderWindow.rows(of: windows, by: ParakeetModel.encoder) { try network.encode(speech.samples[$0.input]).frames })
             facts.frames = frames.frames.count
-            let decoding = TDTDecoding(network: network)
-            let (committed, frontier) = try decoding.decode(frames.before(boundary), from: hearing.frontier, facts: &facts)
-            let tentative = try decoding.decode(frames, from: frontier, facts: &facts).tokens
-            (facts.frontier, facts.committed, facts.tentative) = (frontier.frame, committed.count, tentative.count)
+            let decoded = try TDTDecoding(network: network).decode(frames, from: hearing.frontier, committingBefore: boundary, facts: &facts)
+            (facts.frontier, facts.committed, facts.tentative) = (decoded.frontier.frame, decoded.committed.count, decoded.tentative.count)
             let spotted = try spot(speech.samples, in: windows, hearing: terms, facts: &facts)
-            let next = try hearing.heard(committed: committed, tentative: tentative, frontier: frontier, spotted: spotted, vocabulary: vocabulary)
+            let next = try hearing.heard(committed: decoded.committed, tentative: decoded.tentative, frontier: decoded.frontier, spotted: spotted, vocabulary: vocabulary)
             (facts.confirmed, facts.settled) = (next.confirmed.count - hearing.confirmed.count, next.settled)
             return next
         } catch let failure as TranscriptionFailure {

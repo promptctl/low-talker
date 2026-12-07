@@ -3,21 +3,16 @@ import Foundation
 import Synchronization
 import Testing
 
-private let repository = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-
-/// A bench clip, by `folder/name`, with what was said in it.
+/// A bench clip, by `folder/name`.
 struct BenchClip: Sendable, CustomTestStringConvertible {
     let name: String
 
     var testDescription: String { name }
 
-    var samples: [Float] {
-        get throws { try AudioClip(contentsOf: repository.appending(path: "bench/\(name).wav")).samples }
-    }
+    static let bench = repository.appending(path: "bench")
 
-    var reference: String {
-        get throws { try String(contentsOf: repository.appending(path: "bench/\(name).txt"), encoding: .utf8) }
+    var samples: [Float] {
+        get throws { try AudioClip(contentsOf: Self.bench.appending(path: "\(name).wav")).samples }
     }
 
     /// The folder of the test bundle's fixtures the captures are kept in: read from the bundle,
@@ -38,16 +33,6 @@ struct BenchClip: Sendable, CustomTestStringConvertible {
     /// The clips whose streamed reads doubled words at pass seams or lost their tail on the
     /// reader this one replaced (low-engines-7ht.ox3).
     static let captured = ["say/meeting-request", "librispeech/2277-149896-0000", "librispeech/777-126732-0070"].map(BenchClip.init)
-
-    /// Every clip on the bench.
-    static var all: [BenchClip] {
-        get throws {
-            try ["librispeech", "say"].flatMap { folder in
-                try FileManager.default.contentsOfDirectory(atPath: repository.appending(path: "bench/\(folder)").path)
-                    .filter { $0.hasSuffix(".wav") }.sorted().map { BenchClip(name: "\(folder)/\($0.dropLast(".wav".count))") }
-            }
-        }
-    }
 }
 
 @Suite struct RecordedParakeetTests {
@@ -102,10 +87,16 @@ struct BenchClip: Sendable, CustomTestStringConvertible {
         "librispeech/777-126732-0070": " He was out of his mind with something he overheard about eating people's flesh and drinking blood. What's the good of talking like that?",
     ]
 
+    /// Read at the right context the engine reads with, so a capture taken at another is refused
+    /// by name rather than proving a reader the engine does not ship.
     @Test(arguments: BenchClip.captured)
     func aStreamedReadHearsTheWordsTheBatchReadHears(_ clip: BenchClip) throws {
         let recorded = try clip.recorded
-        let reader = try ParakeetReader(network: ReplayedParakeet(recorded), vocabulary: recorded.vocabulary, spotter: NoSpotter(), tokenizer: spotterTokenizer, rightContext: recorded.rightContext)
+        try #require(
+            recorded.rightContext == ParakeetReader.rightContext,
+            "\(clip.name) was captured at a right context of \(recorded.rightContext) frames and the engine reads at \(ParakeetReader.rightContext); run make parakeet-capture"
+        )
+        let reader = try ParakeetReader(network: ReplayedParakeet(recorded), vocabulary: recorded.vocabulary, spotter: NoSpotter(), tokenizer: spotterTokenizer)
         let samples = try clip.samples
         let batch = try ParakeetSchedule.batch(samples, by: reader)
         #expect(batch.text == Self.batch[clip.name])
@@ -190,27 +181,27 @@ struct InstalledParakeet {
         let installed = try await InstalledParakeet.load()
         let engine = try await ParakeetTranscriber(ModelStore.applicationSupport().installedModel(InstalledParakeet.model), turns: EngineTurns())
         var rows = [Self.columns]
-        for clip in try BenchClip.all {
-            let (samples, reference) = (try clip.samples, try clip.reference)
-            let told = clip.name == "say/names" ? Self.names : []
+        for fixture in try Fixture.load(directory: BenchClip.bench) {
+            let samples = fixture.clip.samples
+            let told = fixture.name == "say/names" ? Self.names : []
             let terms = try installed.tokenizer.terms(Vocabulary(told.map { try Vocabulary.Term($0) }))
             let batch = try ParakeetSchedule.batch(samples, by: installed.reader(), spotting: terms)
             for rightContext in Self.rightContexts {
                 let streamed = try #require(try ParakeetSchedule.streamed(samples, by: installed.reader(rightContext: rightContext), spotting: terms).last).transcript
-                rows.append(Self.row(clip.name, "passes", rightContext, reference: reference, batch: batch.text, streamed: streamed.text))
+                rows.append(Self.row(fixture, "passes", rightContext, batch: batch.text, streamed: streamed.text))
             }
             let vocabulary = Vocabulary(try told.map { try Vocabulary.Term($0) })
-            let heldBatch = try await engine.transcribe(AudioClip(samples: samples), expecting: vocabulary).transcript
+            let heldBatch = try await engine.transcribe(fixture.clip, expecting: vocabulary).transcript
             let heldStreamed = try await Self.held(samples, on: engine, expecting: vocabulary)
-            rows.append(Self.row(clip.name, "engine", ParakeetReader.rightContext, reference: reference, batch: heldBatch.text, streamed: heldStreamed.text))
+            rows.append(Self.row(fixture, "engine", ParakeetReader.rightContext, batch: heldBatch.text, streamed: heldStreamed.text))
         }
         try rows.map { $0.joined(separator: "\t") }.joined(separator: "\n").appending("\n").write(toFile: out, atomically: true, encoding: .utf8)
     }
 
-    static func row(_ fixture: String, _ read: String, _ rightContext: Int, reference: String, batch: String, streamed: String) -> [String] {
+    static func row(_ fixture: Fixture, _ read: String, _ rightContext: Int, batch: String, streamed: String) -> [String] {
         let against = WordErrorRate(reference: SpokenWords(batch), hypothesis: SpokenWords(streamed))
-        let wer = { (heard: String) in String(format: "%.3f", WordErrorRate(reference: SpokenWords(reference), hypothesis: SpokenWords(heard)).rate) }
-        return [fixture, read, String(rightContext), String(batch == streamed), String(against.insertions), String(against.deletions), String(against.substitutions), wer(batch), wer(streamed), batch, streamed]
+        let wer = { (heard: String) in String(format: "%.3f", WordErrorRate(reference: fixture.reference, hypothesis: SpokenWords(heard)).rate) }
+        return [fixture.name, read, String(rightContext), String(batch == streamed), String(against.insertions), String(against.deletions), String(against.substitutions), wer(batch), wer(streamed), batch, streamed]
     }
 
     /// `samples` heard as dictation hears a press: a microphone buffer of 0.1 s every 0.1 s, the

@@ -67,7 +67,7 @@ public final class Dictation {
             let destination = performed.first.map { " into \($0.into.rawValue)" } ?? ""
             let quiet = transcription.quiet
             let room = quiet.room.map { String(format: "%.1f dBFS", 20 * log10($0)) } ?? "none heard"
-            return "heard \(counted(transcription.transcript.words.count, "word", "words")) in a \(press) past \(String(format: "%.1f", quiet.letGo)) s of quiet (room \(room), \(String(format: "%.1f", quiet.refusedAsRoom)) s refused as room, \(counted(quiet.transients.count, "transient", "transients")) refused, the longest sounding \(String(format: "%.2f", quiet.transients.longest)) s) \(Int(keyUpToTranscript / .milliseconds(1))) ms after key-up (delivered \(Int(keyUpDelivery / .milliseconds(1))) ms after it; \(displaced)), \(counted(performed.count, "insert", "inserts"))\(destination), \(counted(standing, "word that may have been inserted", "words that may have been inserted"))"
+            return "heard \(counted(transcription.transcript.words.count, "word", "words")) in a \(press) past \(String(format: "%.1f", quiet.letGo)) s of quiet (room \(room), \(String(format: "%.1f", quiet.refusedAsRoom)) s refused as room, \(counted(quiet.transients.count, "transient", "transients")) refused, the longest sounding \(String(format: "%.2f", quiet.transients.longest)) s) \(Int(keyUpToTranscript / .milliseconds(1))) ms after key-up (\(transcription.finalPass ? "a final pass" : "no final pass"), delivered \(Int(keyUpDelivery / .milliseconds(1))) ms after it; \(displaced)), \(counted(performed.count, "insert", "inserts"))\(destination), \(counted(standing, "word that may have been inserted", "words that may have been inserted"))"
         }
     }
 

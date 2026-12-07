@@ -9,8 +9,8 @@ protocol PassBookkeeping: Sendable {
     /// utterance is still being spoken.
     var floor: Int { get }
     /// How much of the speech the engine's reading depends on, which every count of the passes
-    /// is a count of.
-    var hears: Utterance.Extent { get }
+    /// is a count of: the engine's, so it is the same for every pass of an utterance.
+    static var hears: Utterance.Extent { get }
     /// What is heard so far, with the passes the engine failed to read.
     func partial(unread: Partial.Unread?) -> Partial
 }
@@ -31,8 +31,10 @@ extension PassBookkeeping {
 /// from the same bookkeeping and advances nothing.
 struct Passes<Bookkeeping: PassBookkeeping> {
     private(set) var bookkeeping: Bookkeeping
-    /// Samples the latest pass heard.
+    /// Samples the latest pass read heard.
     private(set) var heard = 0
+    /// Whether the latest pass read was over the utterance once it had ended.
+    private(set) var readEnded = false
     /// The passes the engine failed to read, none before the first.
     private(set) var missed: Missed?
 
@@ -60,22 +62,28 @@ struct Passes<Bookkeeping: PassBookkeeping> {
         bookkeeping.partial(unread: missed?.unread)
     }
 
-    /// Takes in a pass that heard `end` samples, which left `bookkeeping`.
-    mutating func read(through end: Int, leaving bookkeeping: Bookkeeping) {
-        self.bookkeeping = bookkeeping
-        heard = end
+    /// Whether a pass over `speech` hears more than the latest pass read did.
+    func hearsMore(_ speech: Utterance.Speech) -> Bool {
+        speech.count(Bookkeeping.hears) > heard
     }
 
-    /// The engine failed to read a pass that heard `end` samples, for `failure`. What the passes
-    /// before it read stands, and the next pass reads this one's audio again with more after it.
-    mutating func miss(through end: Int, for failure: TranscriptionFailure) {
-        missed = Missed(through: end, unread: Partial.Unread(passes: (missed?.unread.passes ?? 0) + 1, latest: failure))
+    /// Takes in a pass over `speech`, which left `bookkeeping`.
+    mutating func read(_ speech: Utterance.Speech, leaving bookkeeping: Bookkeeping) {
+        self.bookkeeping = bookkeeping
+        heard = speech.count(Bookkeeping.hears)
+        readEnded = speech.ended
+    }
+
+    /// The engine failed to read a pass over `speech`, for `failure`. What the passes before it
+    /// read stands, and the next pass reads this one's audio again with more after it.
+    mutating func miss(_ speech: Utterance.Speech, for failure: TranscriptionFailure) {
+        missed = Missed(through: speech.count(Bookkeeping.hears), unread: Partial.Unread(passes: (missed?.unread.passes ?? 0) + 1, latest: failure))
     }
 
     /// Hears an utterance out as it arrives: fills it from `audio`, and runs `pass` over the
     /// speech so far whenever the engine is free and speech worth a pass has arrived, telling
     /// `partial` what is heard so far. The bookkeeping the last pass leaves is the transcript,
-    /// told with the quiet the utterance let go.
+    /// told with the quiet the utterance let go and whether a pass read it after it ended.
     ///
     /// [LAW:dataflow-not-control-flow] The one branch is the utterance's own state: speech to
     /// hear, or nothing more. A pass over what is there is the same pass whether the key is still
@@ -103,22 +111,21 @@ struct Passes<Bookkeeping: PassBookkeeping> {
         // A value, because an `async let` throws untyped.
         async let fed = Result { () async throws(TranscriptionFailure) in try await utterance.fill(from: audio) }
         var passes = Passes(start)
-        let hears = start.hears
-        var speech = await utterance.audio(beyond: passes.passable, counting: hears)
-        while speech.count(hears) > passes.heard {
+        var speech = await utterance.audio(beyond: passes.passable, counting: Bookkeeping.hears)
+        while passes.hearsMore(speech) {
             do throws(TranscriptionFailure) {
-                passes.read(through: speech.count(hears), leaving: try await pass(speech, passes.bookkeeping))
+                passes.read(speech, leaving: try await pass(speech, passes.bookkeeping))
             } catch {
                 if speech.ended || Task.isCancelled { throw error }
-                passes.miss(through: speech.count(hears), for: error)
+                passes.miss(speech, for: error)
             }
             if speech.ended { break }
             partial(speech.timeline.place(passes.partial))
-            speech = await utterance.audio(beyond: passes.passable, counting: hears)
+            speech = await utterance.audio(beyond: passes.passable, counting: Bookkeeping.hears)
         }
         try await fed.get()
         // Timed from the audio's first sample, not from the quiet the utterance let go.
-        return Transcription(transcript: speech.timeline.place(passes.bookkeeping.transcript), quiet: speech.timeline.quiet)
+        return Transcription(transcript: speech.timeline.place(passes.bookkeeping.transcript), quiet: speech.timeline.quiet, finalPass: passes.readEnded)
     }
 }
 

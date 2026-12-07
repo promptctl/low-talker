@@ -187,15 +187,23 @@ gate-replay-measure:
 # pass asks the network, and commit what it writes. `parakeet-measure` reads every bench clip
 # streamed against its batch read, at each right context measured and through the engine as
 # dictation hears it, into $(PARAKEET_MEASURE)/measured.tsv.
+#
+# [LAW:no-silent-failure] Each suite runs only when its variable is set and is skipped, passing,
+# when it is not. So each target clears what its suite writes first and fails when the run
+# left nothing in its place.
+PARAKEET_CAPTURES := Tests/LowTalkerCoreTests/Fixtures/parakeet
 PARAKEET_MEASURE := .build/parakeet-measure
 
 parakeet-capture:
+	rm -f $(PARAKEET_CAPTURES)/*.json
 	PARAKEET_CAPTURE=1 swift test --filter ParakeetCaptureTests
+	ls $(PARAKEET_CAPTURES)/*.json
 
 parakeet-measure:
 	mkdir -p $(PARAKEET_MEASURE)
 	rm -f $(PARAKEET_MEASURE)/measured.tsv
 	PARAKEET_MEASURE_OUT="$(abspath $(PARAKEET_MEASURE))/measured.tsv" swift test --filter ParakeetMeasureTests
+	test -s $(PARAKEET_MEASURE)/measured.tsv
 
 # What a release ships and under what license, as CycloneDX, read off the resolved
 # build: Package.resolved, the checkouts `swift build` resolves under .build, and the

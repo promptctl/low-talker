@@ -86,11 +86,6 @@ struct EncodedFrames {
     var end: Int { first + frames.count }
 
     subscript(frame: Int) -> EncodedFrame { frames[frame - first] }
-
-    /// These frames up to `boundary`, none from it on.
-    func before(_ boundary: Int) -> EncodedFrames {
-        EncodedFrames(first: first, frames: Array(frames.prefix(max(0, boundary - first))))
-    }
 }
 
 /// The CTC model Parakeet's word spotter reads: nvidia/parakeet-tdt_ctc-110m's encoder and CTC

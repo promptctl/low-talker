@@ -278,6 +278,18 @@ actor Utterance {
         let ended: Bool
         let timeline: Timeline
 
+        /// The samples that `arrived`, then the silence standing in for the rest of the `count`
+        /// samples the speech runs to with its hangover.
+        ///
+        /// [LAW:types-are-the-program] Every sample past `arrived` is that silence, so a pass is
+        /// handed no other stand-in, in a test or in the engine.
+        init(arrived: [Float], through count: Int, ended: Bool, timeline: Timeline) {
+            samples = arrived + Array(repeating: 0, count: count - arrived.count)
+            self.arrived = arrived.count
+            self.ended = ended
+            self.timeline = timeline
+        }
+
         /// How far this speech runs, as an engine that hears `extent` of it counts.
         func count(_ extent: Extent) -> Int {
             extent.count(speech: samples.count, arrived: arrived)
@@ -310,7 +322,7 @@ actor Utterance {
         while extent.count(speech: speechCount, arrived: arrived) <= count && !ended {
             await withCheckedContinuation { waiting.append($0) }
         }
-        return Speech(samples: Array(samples.prefix(arrived)) + Array(repeating: 0, count: speechCount - arrived), arrived: arrived, ended: ended, timeline: timeline)
+        return Speech(arrived: Array(samples.prefix(arrived)), through: speechCount, ended: ended, timeline: timeline)
     }
 
     private func wake() {

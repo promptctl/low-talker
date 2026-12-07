@@ -44,7 +44,7 @@ struct ParakeetHearing: PassBookkeeping {
     /// of say/jargon, "talk", was "top" (low-engines-7ht.ox3). So each part of the hangover is
     /// read as it arrives, and key-up waits for a pass only over what arrived after the last one
     /// began.
-    var hears: Utterance.Extent { .arrived }
+    static var hears: Utterance.Extent { .arrived }
 
     /// [LAW:types-are-the-program] Nothing is repunctuated: a word is confirmed only once a
     /// committed word opens after it, so its punctuation is confirmed with it and no later
@@ -65,7 +65,7 @@ struct ParakeetHearing: PassBookkeeping {
     ) throws(ParakeetReadingError) -> ParakeetHearing {
         let held = pending + committed
         // The open word's first sample; where nothing is committed, confirmation stays put.
-        let open = try vocabulary.spoken(held).last?.first?.sample ?? settled
+        let open = try vocabulary.spoken(held).last?.first.sample ?? settled
         // Spotted terms do not overlap, so at most one is heard across the open word's start, and
         // stepping back to its first frame crosses no other.
         let point = spotted.reduce(open) { point, term in term.first < point && point <= term.last ? term.first : point }
@@ -78,7 +78,7 @@ struct ParakeetHearing: PassBookkeeping {
         next.unconfirmed = words.filter { $0.sounds(after: point) }.map(\.transcript)
         // Words are in time order, so the ones sounding from the point on are the last; of their
         // tokens, the ones held are committed.
-        let unsettled = spoken.filter { HeardWord.sounds(from: $0.first!.sample, to: $0.last!.sample, after: point) }.joined().count
+        let unsettled = spoken.filter { HeardWord.sounds(from: $0.first.sample, to: $0.last.sample, after: point) }.flatMap(\.tokens).count
         next.pending = Array(held.dropFirst(held.count + tentative.count - unsettled))
         return next
     }

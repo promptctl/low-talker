@@ -37,12 +37,14 @@ public struct ParakeetVocabulary: Sendable {
     /// The tokens, word by word: a word starts at each piece that starts with a space, and a first
     /// piece without one starts a word too, given the leading space every transcript word carries.
     /// So each word's tokens are the same however many tokens follow them.
-    func spoken(_ tokens: [TDTDecoding.EmittedToken]) throws(ParakeetReadingError) -> [[TDTDecoding.EmittedToken]] {
-        var spoken: [[TDTDecoding.EmittedToken]] = []
+    func spoken(_ tokens: [TDTDecoding.EmittedToken]) throws(ParakeetReadingError) -> [WordTokens] {
+        var spoken: [WordTokens] = []
         for token in tokens {
-            let startsWord = try piece(token).hasPrefix(" ")
-            if spoken.isEmpty || startsWord { spoken.append([]) }
-            spoken[spoken.count - 1].append(token)
+            if try piece(token).hasPrefix(" ") || spoken.isEmpty {
+                spoken.append(WordTokens(first: token))
+            } else {
+                spoken[spoken.count - 1].rest.append(token)
+            }
         }
         return spoken
     }
@@ -54,22 +56,33 @@ public struct ParakeetVocabulary: Sendable {
     /// tags, all spelled in angle brackets) or a probability outside 0...1 fails the reading,
     /// naming it: dropped, it would leave a transcript missing what the engine heard there with
     /// nothing to say so.
-    func word(_ tokens: [TDTDecoding.EmittedToken]) throws(ParakeetReadingError) -> HeardWord {
+    func word(_ word: WordTokens) throws(ParakeetReadingError) -> HeardWord {
         var confidence: Confidence = 1.0
         var text = ""
-        for token in tokens {
+        for token in word.tokens {
             let piece = try piece(token)
             if piece.count > 2, piece.hasPrefix("<"), piece.hasSuffix(">") { throw .controlToken(id: token.id, piece: piece) }
             confidence = confidence * (try Self.sure(token.probability, piece))
             text += piece
         }
-        return HeardWord(text: text.hasPrefix(" ") ? text : " " + text, first: tokens.first!.sample, last: tokens.last!.sample, confidence: confidence)
+        return HeardWord(text: text.hasPrefix(" ") ? text : " " + text, first: word.first.sample, last: word.last.sample, confidence: confidence)
     }
 
     static func sure(_ probability: Float, _ piece: String) throws(ParakeetReadingError) -> Confidence {
         guard let sure = Confidence(exactly: Double(probability)) else { throw .probabilityOutsideUnitInterval(probability, piece: piece) }
         return sure
     }
+}
+
+/// One word's tokens: the token that starts it, and the tokens that continue it.
+///
+/// [LAW:types-are-the-program] A word has a first token, so a word with none cannot be made.
+struct WordTokens: Equatable, Sendable {
+    let first: TDTDecoding.EmittedToken
+    var rest: [TDTDecoding.EmittedToken] = []
+
+    var tokens: [TDTDecoding.EmittedToken] { [first] + rest }
+    var last: TDTDecoding.EmittedToken { rest.last ?? first }
 }
 
 /// A word a Parakeet pass heard, timed in samples on the utterance's frame grid: from the frame
