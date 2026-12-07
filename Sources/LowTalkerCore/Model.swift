@@ -1,4 +1,5 @@
 import Foundation
+import ModelStorage
 
 /// A speech model, named the way a config file, a bench flag and a store's manifests
 /// spell it, and carrying the engine that hears through it.
@@ -7,7 +8,7 @@ import Foundation
 /// into the engine it belongs to; nothing downstream tells engines apart by reading the
 /// string again. A name in Parakeet's closed set is Parakeet's; any other path step is a
 /// folder in the whisperkit-coreml repo, which grows, so that side stays a name.
-public enum Model: RawRepresentable, Hashable, Codable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
+public enum Model: StoredModel, Hashable, Codable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
     case whisperKit(WhisperKitModel)
     case parakeet(ParakeetModel)
 
@@ -162,10 +163,18 @@ public enum ParakeetModel: String, CaseIterable, Hashable, Sendable {
     public static let spotterTokenizer = "tokenizer.json"
 }
 
-extension StringProtocol {
-    /// One step down a relative path: it names an entry, rather than standing still
-    /// (`.`), climbing out (`..`), being nothing at all, or spanning several steps.
-    var isPathStep: Bool {
-        !isEmpty && self != "." && self != ".." && !contains("/")
-    }
+/// A part of a model, as a store installs it and a manifest records it. Declared in the order a
+/// revision names each part's commit.
+public enum ModelPart: String, StorePart, CaseIterable, Sendable, CustomStringConvertible {
+    /// The Core ML bundles and what ships beside them in the model's repo.
+    case weights
+    /// The tokenizer the weights decode with, in an openai repo shared by every model
+    /// of one Whisper size.
+    case tokenizer
+    /// The encoder of the CTC model Parakeet's word spotter reads vocabulary from.
+    case spotterEncoder = "spotter-encoder"
+    /// That model's CTC head, and the tokenizer a term is spelled in its pieces with.
+    case spotterHead = "spotter-head"
+
+    public var description: String { rawValue }
 }

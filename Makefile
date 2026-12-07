@@ -145,6 +145,10 @@ test: signing-identity
 	python3 -B -m unittest discover -s scripts/tests
 	$(MAKE) check-licenses
 
+.PHONY: ios-libraries
+ios-libraries:
+	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target ModelStorage
+
 # `test`, sampled and killed if its test process hangs: what CI runs.
 test-watchdog:
 	scripts/test-with-watchdog

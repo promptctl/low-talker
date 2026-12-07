@@ -6,8 +6,9 @@ let inputMethodIsolation: [SwiftSetting] = [.defaultIsolation(MainActor.self)]
 
 let package = Package(
     name: "low-talker",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "ModelStorage", targets: ["ModelStorage"]),
         .library(name: "LowTalkerCore", targets: ["LowTalkerCore"]),
         .library(name: "Grants", targets: ["Grants"]),
         .library(name: "Identity", targets: ["Identity"]),
@@ -37,6 +38,7 @@ let package = Package(
         // The names macOS keys LowTalker by. It depends on nothing, so the input method process and the app's
         // upper layers can both read it without either depending on the other.
         // [LAW:one-way-deps]
+        .target(name: "ModelStorage"),
         .target(name: "Identity"),
         .testTarget(name: "IdentityTests", dependencies: ["Identity", "Insertion"]),
         // A count told with its noun in the number the count takes. It depends on nothing, so
@@ -71,6 +73,7 @@ let package = Package(
         .target(
             name: "LowTalkerCore",
             dependencies: [
+                "ModelStorage",
                 "Identity",
                 "Grants",
                 "GrammaticalNumber",
@@ -192,7 +195,7 @@ let package = Package(
         // The app links the core and loads the store its bundle carries, read-only, so the
         // graph and not the call sites is what says the app cannot download;
         // `AppLinksNoInstallerTests` reads this graph for that. [LAW:one-way-deps]
-        .target(name: "ModelInstall", dependencies: ["LowTalkerCore", "GrammaticalNumber", .product(name: "WhisperKit", package: "argmax-oss-swift")]),
+        .target(name: "ModelInstall", dependencies: ["ModelStorage", "LowTalkerCore", "GrammaticalNumber", .product(name: "WhisperKit", package: "argmax-oss-swift")]),
         // What the build runs to name, check, fetch and pack the model a bundle carries. Like
         // insertion-probe it is in no product, and project.yml never copies it into a bundle,
         // so nothing a person installs runs it. [LAW:one-way-deps]
