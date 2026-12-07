@@ -8,11 +8,9 @@ Hold a key, speak, release, and the words appear where the cursor is. That is th
 
 Everything runs on the machine. Audio never leaves it. The app lives in the menu bar and has no window you need to look at.
 
-## The one design rule
+## Modes
 
-The chord you hold picks the mode. Your voice supplies the words.
-
-Each mode seeds the model with its own vocabulary, your own words and names, so the recognizer is told what to expect before you speak. The biasing is measured: told three names, the default model spells all three where it got all three wrong unaided, at about a tenth of a second more per pass, with the other fixtures unchanged (docs/engineering.md, "The latency harness").
+The chord you hold picks the mode. Each mode seeds the model with its own vocabulary, your own words and names, so the recognizer is told what to expect before you speak. The biasing is measured: told three names, the default model spells all three where it got all three wrong unaided, at about a tenth of a second more per pass, with the other fixtures unchanged (docs/engineering.md, "The latency harness").
 
 ## The pipeline
 
