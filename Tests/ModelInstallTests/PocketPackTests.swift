@@ -11,7 +11,11 @@ import Testing
     let repo = store.appending(path: "models/\(PocketPack.repository)")
     func selected(_ part: PocketPack.Part) throws -> [String] {
         let (folder, globs) = try PocketPack.english.selection(part, in: listing)
-        return try listing.manifest(of: folder, in: repo, store: store, matching: globs).files.map(\.path)
+        let manifest = try listing.manifest(of: folder, in: repo, store: store, matching: globs)
+        #expect(PocketPack.english.accepts(manifest, for: part))
+        let incomplete = try Manifest(folder: manifest.folder, files: manifest.files.filter { !$0.path.hasSuffix("/weights/weight.bin") })
+        #expect(!PocketPack.english.accepts(incomplete, for: part))
+        return manifest.files.map(\.path)
     }
     let weights = try selected(.weights)
     #expect(Set(weights.filter { $0.hasSuffix(".safetensors") }) == Set(Voice.catalog.map(\.embedding)))

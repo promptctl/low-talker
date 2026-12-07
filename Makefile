@@ -103,7 +103,10 @@ $(CARRIED_MODEL_STORE):
 		exit 1; \
 	}
 	$(MAKE) --no-print-directory model-tool >/dev/null
-	"$(MODEL_TOOL)" download --models-dir "$@" --from "$(MODEL_SOURCE)"
+	@set -eu; mkdir -p "$(DERIVED_DATA)"; stage=$$(mktemp -d "$(DERIVED_DATA)/carried.XXXXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	"$(MODEL_TOOL)" download --models-dir "$$stage" --from "$(MODEL_SOURCE)"; \
+	mkdir -p "$@"; rsync -a --delete "$$stage/" "$@/"
 
 app: $(BUNDLED_MODEL_STORE) $(if $(SIGNING_IDENTITY),,signing-identity)
 	$(build_app)
@@ -197,7 +200,7 @@ sbom: model-tool
 # Against HEAD, not the index: a regenerated file that is staged and not committed is
 # still a stale commit.
 check-sbom: sbom
-	@git cat-file -e HEAD:sbom/lowtalker.cdx.json \
+	@git cat-file -e HEAD:sbom/lowtalker.cdx.json && git cat-file -e HEAD:sbom/licenses/pocket-recordings.txt \
 		|| { echo "check-sbom: sbom/lowtalker.cdx.json is not committed" >&2; exit 1; }
 	@git diff HEAD --exit-code --stat -- sbom/lowtalker.cdx.json sbom/licenses/pocket-recordings.txt \
 		|| { echo "check-sbom: the committed sbom/lowtalker.cdx.json is not what the build writes; commit the regenerated file" >&2; exit 1; }

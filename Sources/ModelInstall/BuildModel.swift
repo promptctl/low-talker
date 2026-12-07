@@ -95,7 +95,7 @@ public enum BuildModel: Hashable, RawRepresentable, Sendable {
 
 extension LowTalkerCore.ModelStore {
     var voiceStore: ModelStorage.ModelStore<PocketPack> {
-        .init(directory: directory.appending(component: PocketPack.sourceDirectory))
+        .init(directory: directory.appending(path: PocketPack.sourceDirectory))
     }
 }
 

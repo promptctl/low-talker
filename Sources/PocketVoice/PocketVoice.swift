@@ -15,7 +15,7 @@ public enum PocketPack: String, StoredModel {
     public static let revision = "c2e998e269e4d4b51f74061faddb8450cd8f9a9a"
     public static let checkpoint = "v2.1/english_2026-10"
     public static let encoder = "mimi_encoderv2.mlmodelc"
-    public static let sourceDirectory = "voice-store"
+    public static let sourceDirectory = "voice-store/" + revision
 
     public static let programs = ["cond_prefill", "flowlm_step", "flow_decoder_fused", "mimi_decoder"]
 
@@ -35,13 +35,15 @@ public enum PocketPack: String, StoredModel {
         let folder = part == .weights ? repo + "/" + Self.checkpoint : repo
         guard manifest.folder == folder else { return false }
         let entries = Set(entries(of: part))
-        // The catalog can change at the same upstream SHA. An older selection must
-        // be reinstalled even when every file in its own manifest is still there.
-        let recorded = Set(manifest.files.map { file in
-            let root = file.path.split(separator: "/", maxSplits: 1)[0]
-            return root.hasSuffix(".mlmodelc") && file.path.contains("/") ? String(root) : file.path
-        })
-        return recorded == entries
+        let expected = Self.upstreamFiles.compactMap { path, size -> Manifest.File? in
+            let prefix = part == .weights ? Self.checkpoint + "/" : ""
+            guard path.hasPrefix(prefix) else { return nil }
+            let relative = String(path.dropFirst(prefix.count))
+            let root = String(relative.prefix { $0 != "/" })
+            guard entries.contains(relative) || entries.contains(root) else { return nil }
+            return Manifest.File(path: relative, size: size)
+        }
+        return manifest.files == expected.sorted { $0.path < $1.path }
     }
 
 }
