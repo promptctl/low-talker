@@ -8,17 +8,14 @@ import Synchronization
 /// App-only playback. A voice can be auditioned while it is hidden from the OS.
 @MainActor final class Audition: ObservableObject {
     private var player: AVAudioPlayer?
-    private var model: Task<any Synthesizer, Error>?
     private var task: Task<Void, Never>?
 
     func stop() { task?.cancel(); player?.stop() }
     func play(_ voice: ProviderVoice, library: PocketSpeech, onError: @escaping (Error) -> Void) {
         stop()
-        let model = model ?? Task.detached { try library.synthesizer() as any Synthesizer }
-        self.model = model
         task = Task {
             do {
-                let synth = try await model.value
+                let synth = try await library.synthesizer()
                 let data = Mutex<[Int16]>([])
                 let conditioning = try await voice.load()
                 try await synth.synthesize(VoiceLevel.sentence, voice: conditioning, seed: VoiceLevel.seed) { frame in

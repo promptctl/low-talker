@@ -10,6 +10,7 @@ import SpeechSynthesis
 /// Both the app's audition and the system provider open the single store in
 /// the extension. Loading a catalog does not load the Core ML networks.
 public struct PocketSpeech: Sendable {
+    private static let models = ResidentModel()
     private let installed: InstalledModel<PocketPack>
     private let resources: URL
     let recordings: Result<RecordedVoices, Error>
@@ -62,5 +63,22 @@ public struct PocketSpeech: Sendable {
         return try await result.calibrated(using: synthesizer())
     }
 
-    public func synthesizer() throws -> PocketSynthesizer { try PocketSynthesizer(installed) }
+    public func synthesizer() async throws -> PocketSynthesizer { try await Self.models.get(installed) }
+}
+
+private actor ResidentModel {
+    var cached: (URL, PocketSynthesizer)?
+
+    func get(_ installed: InstalledModel<PocketPack>) throws -> PocketSynthesizer {
+        let clock = ContinuousClock(), start = clock.now
+        let cold = cached?.0 != installed.folder
+        let log = Logger(subsystem: "ai.promptctl.low-talker", category: "pocket-tts")
+        defer {
+            log.info("model_access cold=\(cold) duration=\(String(describing: start.duration(to: clock.now)), privacy: .public)")
+        }
+        if let cached, cached.0 == installed.folder { return cached.1 }
+        let model = try PocketSynthesizer(installed)
+        cached = (installed.folder, model)
+        return model
+    }
 }
