@@ -78,7 +78,7 @@ define build_app
 	revision=$$(scripts/source-revision) && \
 	xcodebuild -project LowTalker.xcodeproj -scheme $(SCHEME) -configuration $(CONFIGURATION) \
 		-onlyUsePackageVersionsFromResolvedFile \
-		-derivedDataPath $(DERIVED_DATA) BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" PERSONAL_COSETTE="$(PERSONAL_COSETTE)" \
+		-derivedDataPath $(DERIVED_DATA) BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" \
 		VOICE_ENTITLEMENTS_DIR="$(VOICE_ENTITLEMENTS_DIR)" ACCEPTS_CONNECTIONS=$(ACCEPTS_CONNECTIONS) SOURCE_REVISION="$$revision" \
 		$(if $(SIGNING_IDENTITY),CODE_SIGN_IDENTITY="$(SIGNING_IDENTITY)") build
 endef

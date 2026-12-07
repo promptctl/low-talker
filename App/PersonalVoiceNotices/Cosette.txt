@@ -1,5 +1,0 @@
-Cosette uses an Expresso recording by Meta AI and collaborators, distributed by Kyutai under Creative Commons Attribution-NonCommercial 4.0 International. Kyutai’s Pocket TTS and the FluidInference Core ML conversion supply the voice as a conditioning snapshot. Included only in this personal installation.
-
-Source: https://huggingface.co/kyutai/tts-voices/blob/main/expresso/ex04-ex02_confused_001_channel1_499s.wav
-Credits: https://speechbot.github.io/expresso/
-License: https://creativecommons.org/licenses/by-nc/4.0/

@@ -250,7 +250,7 @@ let package = Package(
         ),
         // The speech gate replayed over the bench, for `make gate-replay`; `make test` builds it
         // and skips it. Its own target so nothing in the core's suite or Sources knows of it.
-        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
+        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
         .testTarget(name: "GateReplayTests", dependencies: ["LowTalkerCore"]),
     ]
 )

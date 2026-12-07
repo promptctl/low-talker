@@ -4,6 +4,7 @@ import SpeechProvider
 import SpeechSynthesis
 import SwiftUI
 import Synchronization
+import UniformTypeIdentifiers
 
 /// App-only playback. A voice can be auditioned while it is hidden from the OS.
 @MainActor final class Audition: ObservableObject {
@@ -47,6 +48,8 @@ public struct VoicesView: View {
     @State private var showSystemVoices = true
     @State private var error: String?
     @State private var recording: RecordingChoice?
+    @State private var choosingFiles = false
+    @State private var importing: String?
     @StateObject private var audition = Audition()
     @Environment(\.openURL) private var openURL
 
@@ -70,6 +73,8 @@ public struct VoicesView: View {
             HStack {
                 Text("Voices").font(.title)
                 Spacer()
+                Button("Import Voice…") { audition.stop(); choosingFiles = true }
+                    .disabled(library == nil || importing != nil)
                 Button("Record a voice…") { audition.stop(); recording = RecordingChoice(previous: nil) }
                     .disabled(library == nil)
             }
@@ -81,6 +86,7 @@ public struct VoicesView: View {
                 }))
                 .toggleStyle(.switch)
                 .padding(.horizontal)
+            if let importing { ProgressView("Adding " + importing + "…").padding(.horizontal) }
             if let error { Text(error).foregroundStyle(.red).padding(.horizontal) }
             List(voices, id: \.identifier) { voice in
                 HStack {
@@ -105,10 +111,14 @@ public struct VoicesView: View {
                     #endif
                     .accessibilityLabel("Show " + voice.name + " in system voices")
                     .disabled(!showSystemVoices)
-                    if let id = voice.recordingID {
+                    switch voice.origin {
+                    case .preset: EmptyView()
+                    case .recording, .imported:
                         Menu {
-                            Button("Record a new take…") { edit(id) }
-                            Button("Delete voice", role: .destructive) { remove(id, identifier: voice.identifier) }
+                            if case .recording(let id) = voice.origin {
+                                Button("Record a new take…") { edit(id) }
+                            }
+                            Button("Delete voice", role: .destructive) { remove(voice) }
                         } label: { Image(systemName: "ellipsis.circle") }
                         .accessibilityLabel("Manage " + voice.name)
                     }
@@ -134,6 +144,12 @@ public struct VoicesView: View {
                 }
             }
         }
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            do {
+                let files = try result.get()
+                Task { await add(files) }
+            } catch let failure as CocoaError where failure.code == .userCancelled {} catch { self.error = error.localizedDescription }
+        }
         .onAppear { reload() }
         .onDisappear { audition.stop() }
     }
@@ -146,15 +162,37 @@ public struct VoicesView: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func remove(_ id: UUID, identifier: String) {
+    @MainActor private func add(_ files: [URL]) async {
+        guard let library else { return }
+        var failures: [String] = []
+        for file in files {
+            importing = file.lastPathComponent
+            do {
+                let store = try library.recordings.get().imports
+                _ = try await store.add(file) { voice in
+                    try await voice.calibrated(using: library.synthesizer())
+                }
+            } catch { failures.append(file.lastPathComponent + " — " + error.localizedDescription) }
+        }
+        importing = nil
+        reload()
+        if !failures.isEmpty { error = failures.joined(separator: "\n") }
+    }
+
+    private func remove(_ voice: ProviderVoice) {
         do {
             guard let library else { throw VoiceLibraryError.unavailable }
             let store = try library.recordings.get()
-            guard let voice = try store.sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
             audition.stop()
-            try store.remove(voice)
+            switch voice.origin {
+            case .preset: return
+            case .recording(let id):
+                guard let record = try store.sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
+                try store.remove(record)
+            case .imported(let id): try store.imports.remove(id)
+            }
             defer { AVSpeechSynthesisProviderVoice.updateSpeechVoices(); reload() }
-            try preference.set(identifier, visible: false, default: ProviderVoice.defaultIdentifier(in: voices))
+            try preference.set(voice.identifier, visible: false, default: ProviderVoice.defaultIdentifier(in: voices))
         } catch { self.error = error.localizedDescription }
     }
 

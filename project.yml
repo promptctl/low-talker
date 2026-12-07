@@ -352,13 +352,7 @@ targets:
           else
             rm -rf "${resources}/model-store"
           fi
-          if [ -n "${PERSONAL_COSETTE:-}" ]; then
-            mkdir -p "${resources}/personal-voices"
-            cp "${PERSONAL_COSETTE}" "${resources}/personal-voices/cosette.safetensors"
-            cp "${SRCROOT}/App/PersonalVoiceNotices/Cosette.txt" "${resources}/personal-voices/Cosette.txt"
-          else
-            rm -rf "${resources}/personal-voices"
-          fi
+          rm -rf "${resources}/personal-voices"
 
   LowTalkerMobile:
     type: application

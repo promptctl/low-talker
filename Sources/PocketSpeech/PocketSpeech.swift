@@ -40,16 +40,9 @@ public struct PocketSpeech: Sendable {
                 try VoiceConditioning(snapshot: Data(contentsOf: path, options: .mappedIfSafe), level: VoiceLevel(decibels: voice.gainDecibels))
             }
         }
-        // A personal build may carry an additional local voice. Only the
-        // explicit personal build input supplies it; the release pack excludes it.
-        let cosette = resources.appending(path: "personal-voices/cosette.safetensors")
-        if FileManager.default.fileExists(atPath: cosette.path) {
-            list.append(ProviderVoice(key: "cosette", name: "Cosette") {
-                try VoiceConditioning(snapshot: Data(contentsOf: cosette, options: .mappedIfSafe), level: VoiceLevel(decibels: 8.77))
-            })
-        }
         do {
             let store = try recordings.get()
+            list += try store.imports.voices()
             list += try store.sources().map { store.provider(for: $0, make: encode) }
         } catch {
             Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("recorded_voice_catalog_unavailable code=\((error as NSError).code)")

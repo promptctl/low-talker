@@ -14,7 +14,9 @@ The chord you hold picks the mode. Each mode seeds the model with its own vocabu
 
 ## System voices
 
-Low Talker supplies offline Pocket TTS voices to system speech clients. Open **Voices…** from its menu to preview the installed voices and choose which appear in the OS voice list. The initial selection contains one voice. Turn off **Show LowTalker voices in the system voice list** to hide them all. Turning it on restores your individual choices. Open Read & Speak from this window to choose the system voice and enable Speak selection (Option-Esc by default). macOS 15 calls this pane Spoken Content.
+Low Talker supplies offline Pocket TTS voices to system speech clients. Open **Voices…** from its menu to preview the installed voices and choose which appear in the OS voice list. Charles is the only voice shown on first launch. Turn off **Show LowTalker voices in the system voice list** to hide them all. Turning it on restores your individual choices. Open Read & Speak from this window to choose the system voice and enable Speak selection (Option-Esc by default). macOS 15 calls this pane Spoken Content.
+
+**Import Voice…** adds compatible Pocket TTS English voice files (`.safetensors`) from your device. You can select several at once. The app matches their listening volume and keeps them available across updates. Enable each one in Voices when you want it to appear in the system list.
 
 **Record a voice…** shows a short passage, counts down three seconds, and records up to ten seconds of reading. You can finish early, hear a preview, replace the take or delete the voice. A new recording starts hidden from the system list. Recording again keeps its switch setting. Audio and the encoded voice stay on the device.
 

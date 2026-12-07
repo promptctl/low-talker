@@ -55,6 +55,7 @@ private struct CachedRecording: Codable {
 
 struct RecordedVoices: Sendable {
     let root: URL
+    var imports: ImportedVoices { ImportedVoices(root: root.appending(path: "Imported")) }
     private var encoded: URL { root.appending(path: "Encoded") }
 
     static func live() throws -> Self {
@@ -112,7 +113,7 @@ struct RecordedVoices: Sendable {
     }
 
     func provider(for voice: RecordedVoice, make: @escaping @Sendable (VoiceRecording) async throws -> VoiceConditioning) -> ProviderVoice {
-        ProviderVoice(key: "recorded." + voice.id.uuidString, name: voice.name, recordingID: voice.id) {
+        ProviderVoice(key: "recorded." + voice.id.uuidString, name: voice.name, origin: .recording(voice.id)) {
             try await conditioning(voice, make: make)
         }
     }

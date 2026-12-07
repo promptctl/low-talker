@@ -85,7 +85,7 @@ app="$products/LowTalker.app"
 # derived data, which rebuilds only the app's signature.
 release_package() {
   local variant=$1 built bundle method methods
-  built=$(make package PERSONAL_COSETTE= VARIANT="$variant" SIGNING_IDENTITY="$identity" DERIVED_DATA="$derived" MODEL_SOURCE="$fetched" | tee /dev/stderr | tail -n 1)
+  built=$(make package VARIANT="$variant" SIGNING_IDENTITY="$identity" DERIVED_DATA="$derived" MODEL_SOURCE="$fetched" | tee /dev/stderr | tail -n 1)
   codesign --verify --deep --strict "$app" || fail "$app does not verify"
   local speech="$app/Contents/PlugIns/LowTalkerSpeech.appex"
   [[ ! -e "$speech/Contents/Resources/personal-voices" ]] || fail "personal voices in release extension"

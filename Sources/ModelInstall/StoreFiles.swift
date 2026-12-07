@@ -75,6 +75,10 @@ extension ModelStore {
         case .unrecorded: throw ModelInstallError.sourceLacks(source: source.directory, model: model.rawValue, part: part.rawValue, reason: "not installed there")
         case .damaged(let damage): throw ModelInstallError.sourceLacks(source: source.directory, model: model.rawValue, part: part.rawValue, reason: damage.description)
         }
+        return try await copy(manifest, from: source, phase: phase)
+    }
+
+    func copy(_ manifest: Manifest, from source: Self, phase: (ModelInstallPhase) -> Void) async throws -> Manifest {
         let from = source.directory.appending(path: manifest.folder)
         let to = directory.appending(path: manifest.folder)
         return try await filled(manifest, phase: phase) {

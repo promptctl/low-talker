@@ -24,7 +24,11 @@ import Testing
     let weights = try selected(.weights)
     #expect(Set(weights.filter { $0.hasSuffix(".safetensors") }) == Set(Voice.catalog.map(\.embedding)))
     #expect(Voice.catalog.contains { $0.name == Voice.defaultName })
-    #expect(Voice.catalog.count == 22)
+    #expect(Voice.defaultName == "charles")
+    #expect(Voice.catalog.map(\.name) == [
+        "alba", "anna", "azelma", "caro_davy", "charles", "eponine", "fantine", "george",
+        "javert", "mary", "michael", "paul", "peter_yearsley", "stuart_bell", "vera"
+    ])
     let excluded = ["cosette", "jean", "rafael", "daan", "juergen"].map { "constants_bin/\($0).safetensors" }
     for path in excluded {
         #expect(listing.files.contains { $0.path == "\(PocketPack.checkpoint)/\(path)" })

@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import LowTalkerCore
 import ModelStorage
+@testable import PocketSpeech
 import PocketSynthesis
 import PocketVoice
 import SpeechSynthesis
@@ -20,6 +21,18 @@ struct PocketReplayTests {
         let sentences = ["Hello world.", "The sun is shining."]
         var voices: [(String, VoiceConditioning)] = []
         for voice in Voice.catalog { voices.append((voice.name, try await synth.conditioning(for: voice))) }
+        let temp = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        if let directory = ProcessInfo.processInfo.environment["POCKET_REPLAY_IMPORTS"] {
+            let library = ImportedVoices(root: temp)
+            let files = try FileManager.default.contentsOfDirectory(at: URL(filePath: directory), includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "safetensors" }
+            try #require(!files.isEmpty)
+            for file in files {
+                let voice = try await library.add(file) { try await $0.calibrated(using: synth) }
+                voices.append((voice.name, try await voice.load()))
+            }
+        }
         let encoder = try PocketVoiceEncoder(installed)
         let recording = try fixtureRecording()
         let recorded = try await encoder.encode(recording).calibrated(using: synth)

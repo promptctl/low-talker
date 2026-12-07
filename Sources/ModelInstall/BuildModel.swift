@@ -85,6 +85,15 @@ public enum BuildModel: Hashable, RawRepresentable, Sendable {
                                 return manifest
                             case .store(let sourceStore):
                                 let source = sourceStore.voiceStore
+                                // An earlier catalog can supply a subset of its recordings offline.
+                                // Copy only the files certified by the current pinned manifest.
+                                if part == .weights, case .damaged(.unexpectedManifest) = try source.recording(part, of: pack) {
+                                    let old = try Manifest(contentsOf: source.manifestURL(for: pack, part))
+                                    let needed = try pack.installedManifest(for: part)
+                                    if old.folder == needed.folder, needed.files.allSatisfy(old.files.contains) {
+                                        return try await voiceStore.copy(needed, from: source, phase: phase)
+                                    }
+                                }
                                 if part == .encoder, case .damaged(.unexpectedManifest) = try source.recording(part, of: pack) {
                                     let legacy = try Manifest(contentsOf: source.manifestURL(for: pack, part))
                                     return try voiceStore.preparePocketEncoder(from: source, manifest: legacy)

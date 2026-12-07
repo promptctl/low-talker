@@ -21,7 +21,8 @@ import Testing
     #expect(source.id == id && source.name == first.name)
     #expect(try source.recording().samples == take.samples)
     let systemVoice = provider.provider(for: source) { _ in Issue.record("Unexpected cache miss"); return conditioning }
-    #expect(systemVoice.recordingID == id && !systemVoice.initiallyVisible)
+    guard case .recording(let recordingID) = systemVoice.origin else { Issue.record("Expected a recording"); return }
+    #expect(recordingID == id && !systemVoice.initiallyVisible)
     let cached = try await systemVoice.load()
     #expect(cached.snapshot == conditioning.snapshot && cached.level.decibels == 2)
     let savedCache = root.appending(path: "Encoded").appending(path: id.uuidString).appending(path: first.revision.uuidString)
@@ -87,4 +88,35 @@ import Testing
     try await GuidedRecording.run(authorize: { true }, tick: {}, capture: { try VoiceRecording(samples: [0.5]) },
         prepare: { _ in .init(snapshot: Data()) }, update: { steps.append($0) }, save: { _, _ in saved = true })
     #expect(saved && steps == [.requestingMicrophone, .countdown(3), .countdown(2), .countdown(1), .recording, .preparing])
+}
+
+@Test func importedVoiceCanBeAddedOnceHeardAndRemovedWithoutItsOriginalFile() async throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = ImportedVoices(root: root.appending(path: "Imported"))
+    let reopened = ImportedVoices(root: library.root)
+    let fixture = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "PocketSynthesisTests/Fixtures/stub.safetensors")
+    let bytes = try Data(contentsOf: fixture)
+    let input = root.appending(path: "new_voice.safetensors")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data([0, 1, 2]).write(to: input)
+    await #expect(throws: (any Error).self) {
+        _ = try await library.add(input) { _ in Issue.record("Invalid input reached calibration"); return .init(snapshot: Data()) }
+    }
+    #expect(try reopened.voices().isEmpty)
+    try bytes.write(to: input)
+    let first = try await library.add(input) { voice in
+        #expect(voice.snapshot == bytes)
+        return VoiceConditioning(snapshot: voice.snapshot, level: VoiceLevel(decibels: 3))
+    }
+    let again = try await library.add(input) { voice in Issue.record("Duplicate import recalibrated"); return voice }
+    #expect(first.identifier == again.identifier && !first.initiallyVisible && first.name == "New Voice")
+    try FileManager.default.removeItem(at: input)
+    let saved = try #require(reopened.voices().first)
+    let replay = try await saved.load()
+    #expect(replay.snapshot == bytes && replay.level.decibels == 3)
+    guard case .imported(let id) = saved.origin else { Issue.record("Expected an imported voice"); return }
+    try library.remove(id)
+    #expect(try reopened.voices().isEmpty)
 }
