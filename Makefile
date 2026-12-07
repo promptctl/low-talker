@@ -76,7 +76,7 @@ define build_app
 	revision=$$(scripts/source-revision) && \
 	xcodebuild -project LowTalker.xcodeproj -scheme $(SCHEME) -configuration $(CONFIGURATION) \
 		-onlyUsePackageVersionsFromResolvedFile \
-		-derivedDataPath $(DERIVED_DATA) BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" \
+		-derivedDataPath $(DERIVED_DATA) BUNDLED_MODEL_STORE="$(BUNDLED_MODEL_STORE)" PERSONAL_COSETTE="$(PERSONAL_COSETTE)" \
 		ACCEPTS_CONNECTIONS=$(ACCEPTS_CONNECTIONS) SOURCE_REVISION="$$revision" \
 		$(if $(SIGNING_IDENTITY),CODE_SIGN_IDENTITY="$(SIGNING_IDENTITY)") build
 endef
@@ -154,7 +154,7 @@ pocket-replay:
 
 .PHONY: ios-libraries
 ios-libraries:
-	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketSynthesis
+	swift build --sdk "$(shell xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios18.0 --target PocketSpeech
 
 # `test`, sampled and killed if its test process hangs: what CI runs.
 test-watchdog:

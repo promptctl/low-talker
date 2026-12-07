@@ -32,11 +32,11 @@ private let repository = URL(fileURLWithPath: #filePath)
             .filter { $0["PRODUCT_BUNDLE_IDENTIFIER"] != nil }
     }
 
-    /// One app and one input method, and nothing else: a second bundle under a name of its
+    /// The app, its input method, and its speech extension: a second bundle under a name of its
     /// own is a second installation, which is what a build must not be able to make.
-    @Test func theProjectBuildsOneAppAndItsInputMethodAndNothingElse() throws {
+    @Test func theProjectBuildsOneAppWithItsInputMethodAndSpeechProvider() throws {
         let identifiers = try Self.bundleConfigurations().compactMap { $0["PRODUCT_BUNDLE_IDENTIFIER"] }
-        #expect(Set(identifiers) == [AppIdentity.bundleIdentifier, AppIdentity.inputMethodBundleIdentifier])
+        #expect(Set(identifiers) == [AppIdentity.bundleIdentifier, AppIdentity.inputMethodBundleIdentifier, AppIdentity.speechProviderBundleIdentifier])
     }
 
     /// The name every dialog, list and the menu bar put in front of a person.

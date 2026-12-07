@@ -14,6 +14,10 @@ The chord you hold picks the mode. Your voice supplies the words.
 
 Each mode seeds the model with its own vocabulary, your own words and names, so the recognizer is told what to expect before you speak. The biasing is measured: told three names, the default model spells all three where it got all three wrong unaided, at about a tenth of a second more per pass, with the other fixtures unchanged (docs/engineering.md, "The latency harness").
 
+## System voices
+
+Low Talker supplies offline Pocket TTS voices to system speech clients. Open **Voices…** from its menu to preview the installed voices and choose which appear in the OS voice list. The initial selection contains one voice. Turning every switch off hides all of them.
+
 ## The pipeline
 
 Every invocation flows through one type: a **Transcript** is what the engine produced, with word timings and confidence attached. It is never a bare string.

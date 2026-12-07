@@ -8,6 +8,8 @@ let package = Package(
     name: "low-talker",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "PocketSpeech", targets: ["PocketSpeech"]),
+        .library(name: "SpeechProvider", targets: ["SpeechProvider"]),
         .library(name: "PocketSynthesis", targets: ["PocketSynthesis"]),
         .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
         .library(name: "PocketVoice", targets: ["PocketVoice"]),
@@ -38,6 +40,10 @@ let package = Package(
     ],
     targets: [
         .target(name: "ModelStorage"),
+        .target(name: "PocketSpeech", dependencies: ["SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
+        .target(name: "SpeechRender"),
+        .target(name: "SpeechProvider", dependencies: ["SpeechRender", "SpeechSynthesis", "Identity"]),
+        .testTarget(name: "SpeechProviderTests", dependencies: ["SpeechProvider", "SpeechSynthesisFakes", "SpeechRender"]),
         .target(name: "SpeechSynthesis"),
         .target(name: "SpeechSynthesisFakes", dependencies: ["SpeechSynthesis"]),
         .target(name: "PocketSynthesis", dependencies: ["PocketVoice", "ModelStorage", "SpeechSynthesis"]),

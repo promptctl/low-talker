@@ -23,6 +23,7 @@ private let repository = URL(fileURLWithPath: #filePath)
         #expect(entitlements == [
             "com.apple.security.app-sandbox": true,
             "com.apple.security.device.audio-input": true,
+            "com.apple.security.temporary-exception.shared-preference.read-write": [AppIdentity.voiceSelectionDomain],
             "com.apple.security.files.user-selected.read-only": true,
             "com.apple.security.temporary-exception.mach-register.global-name": [AppIdentity.hotkeyPortName],
             "com.apple.security.temporary-exception.mach-lookup.global-name": [AppIdentity.inputMethodPortName],

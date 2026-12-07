@@ -116,6 +116,10 @@ targets:
       # The Benchmark window and `LowTalker --bench`, which load models in place from the
       # carried store or a picked one, as the app does, and never install one.
       - package: low-talker
+        product: PocketSpeech
+      - target: LowTalkerSpeech
+        embed: true
+      - package: low-talker
         product: Bench
       # The input method bundle, built beside the app and not inside it: the installer
       # package puts it in /Library/Input Methods, the one place the text input system lists
@@ -153,6 +157,9 @@ targets:
       path: App/Generated/LowTalker.entitlements
       properties:
         com.apple.security.app-sandbox: true
+        # Only the voice visibility selection crosses to the speech provider.
+        com.apple.security.temporary-exception.shared-preference.read-write:
+          - ai.promptctl.low-talker.voice-visibility
         com.apple.security.device.audio-input: true
         com.apple.security.files.user-selected.read-only: true
         com.apple.security.temporary-exception.mach-register.global-name:
@@ -179,7 +186,7 @@ targets:
           # An empty setting reaches the script unset, not empty.
           if [ -n "${BUNDLED_MODEL_STORE:-}" ]; then
             mkdir -p "${resources}/${MODEL_STORE_RESOURCE}"
-            rsync -a --delete "${BUNDLED_MODEL_STORE}/" "${resources}/${MODEL_STORE_RESOURCE}/"
+            rsync -a --delete --delete-excluded --exclude=/voice-store/ "${BUNDLED_MODEL_STORE}/" "${resources}/${MODEL_STORE_RESOURCE}/"
           else
             rm -rf "${resources}/${MODEL_STORE_RESOURCE}"
           fi
@@ -280,6 +287,69 @@ targets:
   # carries no such segment, registers nothing at all, while `…inputmethod.dictation` is
   # taken - and `TISRegisterInputSource` answers noErr either way. `AppIdentity` is where
   # that rule is written down; this file only spends the names it decides.
+  LowTalkerSpeech:
+    type: app-extension
+    platform: macOS
+    sources:
+      - App/SpeechProvider
+    dependencies:
+      - package: low-talker
+        product: PocketSpeech
+      - package: low-talker
+        product: SpeechProvider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.promptctl.low-talker.speech
+        PRODUCT_NAME: LowTalkerSpeech
+        INFOPLIST_KEY_CFBundleDisplayName: Low Talker Voices
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    entitlements:
+      path: App/Generated/LowTalkerSpeech.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        # The app's Voices window owns changes to this one domain.
+        com.apple.security.temporary-exception.shared-preference.read-only:
+          - ai.promptctl.low-talker.voice-visibility
+    info:
+      path: App/Generated/LowTalkerSpeech-Info.plist
+      properties:
+        CFBundleDisplayName: Low Talker Voices
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.AudioUnit
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).AudioUnitFactory
+          NSExtensionAttributes:
+            AudioComponents:
+              - type: ausp
+                subtype: LtSp
+                manufacturer: PrCt
+                name: "Low Talker: Speech"
+                description: Offline Pocket TTS speech
+                tags: [Speech Synthesizer]
+                sandboxSafe: true
+                version: 65536
+    postBuildScripts:
+      - name: Carry the offline voices
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          resources="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          if [ -n "${BUNDLED_MODEL_STORE:-}" ]; then
+            mkdir -p "${resources}/model-store/voice-store"
+            rsync -a --delete "${BUNDLED_MODEL_STORE}/voice-store/" "${resources}/model-store/voice-store/"
+          else
+            rm -rf "${resources}/model-store"
+          fi
+          if [ -n "${PERSONAL_COSETTE:-}" ]; then
+            mkdir -p "${resources}/personal-voices"
+            cp "${PERSONAL_COSETTE}" "${resources}/personal-voices/cosette.safetensors"
+            cp "${SRCROOT}/App/PersonalVoiceNotices/Cosette.txt" "${resources}/personal-voices/Cosette.txt"
+          else
+            rm -rf "${resources}/personal-voices"
+          fi
+
   LowTalkerInputMethod:
     type: application
     platform: macOS

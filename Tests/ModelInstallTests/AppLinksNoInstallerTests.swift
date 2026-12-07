@@ -137,6 +137,9 @@ private let repository = URL(fileURLWithPath: #filePath)
         try #require(package.targets[Self.installer] != nil, "Package.swift declares no \(Self.installer) target")
         for (target, products) in try await Self.project().sorted(by: { $0.key < $1.key }) {
             let reached = Self.reach(try Self.roots(of: target, linking: products, in: package.products), in: package.targets)
+            if target == "LowTalkerSpeech" {
+                #expect(reached.isDisjoint(with: ["LowTalkerCore", "WhisperKit", "ModelInstall", "Serve"]))
+            }
             #expect(!reached.contains(Self.installer), "\(target) reaches \(Self.installer) through \(reached.sorted())")
         }
     }

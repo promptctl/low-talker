@@ -71,7 +71,7 @@ public actor PocketSynthesizer: Synthesizer {
     }
 
     public func conditioning(for voice: Voice) throws -> VoiceConditioning {
-        VoiceConditioning(snapshot: try Data(contentsOf: constants.deletingLastPathComponent().appending(path: voice.embedding), options: .mappedIfSafe))
+        VoiceConditioning(snapshot: try Data(contentsOf: constants.deletingLastPathComponent().appending(path: voice.embedding), options: .mappedIfSafe), level: VoiceLevel(decibels: voice.gainDecibels))
     }
 
     public func synthesize(_ text: String, voice: VoiceConditioning, seed: UInt64,
