@@ -45,22 +45,22 @@ public struct ParakeetTranscriber: Transcriber {
 
     /// Parakeet takes no prompt: the vocabulary's terms are spelled in the spotter's pieces, by
     /// the rule a config is checked with, and every pass searches its audio for them. So it is
-    /// told none of the text the utterance follows, and hears the utterance in passes as
-    /// WhisperKit's engine does.
+    /// told none of the text the utterance follows, and hears the utterance in passes, each
+    /// resuming the decode where the last committed it (`ParakeetHearing`).
     public func prompted(expecting vocabulary: Vocabulary, following: String) async throws(TranscriptionFailure) -> any Prompted {
         // Spelling reads nothing on the compute units, so it takes no turn.
         let terms: [SpelledTerm]
         do throws(VocabularyError) { terms = try reader.tokenizer.terms(vocabulary) } catch { throw .vocabulary(error) }
         let reader = reader
-        return PromptedHearing(followed: 0, start: Hearing(margin: ParakeetReader.margin, context: ParakeetReader.context), turns: turns, caller: caller) { speech, hearing async throws(TranscriptionFailure) in
-            try await hearing.reading(speech) { pass throws(TranscriptionFailure) in try reader.read(pass, hearing: terms) }
+        return PromptedHearing(followed: 0, start: ParakeetHearing(from: reader.start), turns: turns, caller: caller) { speech, hearing throws(TranscriptionFailure) in
+            try reader.read(speech, from: hearing, spotting: terms)
         }
     }
 }
 
-/// One Parakeet pass: the audio from just before the cut to the pass's end, encoded window by
-/// window and decoded as one sequence of tokens, read as words, with the terms the spotter finds
-/// in the same audio in place of the words they were heard as.
+/// One Parakeet pass: the speech from where confirmation reached, encoded window by window; the
+/// decode resumed at the frontier and committed up to the pass's boundary, then read on to the
+/// end; and the terms the spotter finds in the same audio.
 struct ParakeetReader: Sendable {
     let network: any ParakeetNetwork
     let vocabulary: ParakeetVocabulary
@@ -77,89 +77,39 @@ struct ParakeetReader: Sendable {
         start = try .start(network)
     }
 
-    /// A settled word ends a second before the pass's end, and a first pass waits for a second
-    /// of speech: the encoder attends across its whole window, so the last words it reads are
-    /// the ones the next pass's added audio is likeliest to change.
-    static let margin = AudioClip.sampleCount(for: 1)
-    /// Confirmed words a pass reads again, as WhisperKit's do, so the last of them may be
-    /// re-punctuated by the words after it.
-    static let context = 3
-    /// Audio read before the cut, so the first confirmed word is heard with the sound before it
-    /// rather than from its first sample. Parakeet cannot be told the words to say first; it
-    /// re-hears them, and the lead-in is what lets it hear them as it did.
-    ///
-    /// Whole frames, about half a second: a word's time is its frame's, and the cut is a
-    /// confirmed word's start, so a pass whose frames start a whole number of frames before
-    /// the cut puts that word back on the frame it was confirmed on. [LAW:one-source-of-truth]
-    static let leadIn = 6 * ParakeetWindow.frameSamples
+    /// Frames of audio that has arrived a pass leaves after the decode it commits: the
+    /// encoder attends across its whole window, so a frame's features settle only once the
+    /// speech after it has been heard. Provisional, until measured.
+    static let rightContext = 25
 
     static let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "parakeet")
 
-    /// The pass's words from the cut on, timed from the pass's first sample, its prefix first as
-    /// `Hearing` reads it. Parakeet is not told the prefix, it hears it again, so the words heard
-    /// over the prefix's audio are the prefix as told, the last with the punctuation this pass
-    /// hears on it: a prefix word heard another way is then not heard twice, once confirmed and
-    /// once as a new word. The words the lead-in heard before the cut are dropped by where they
-    /// sound, and so are the words of the terms the spotter found there.
-    func read(_ pass: Hearing.Pass, hearing terms: [SpelledTerm]) throws(TranscriptionFailure) -> [Transcript.Word] {
-        let start = max(0, pass.cut - Self.leadIn)
-        var (tokens, facts) = try decode(pass.samples, from: start)
+    /// The frame a pass over `speech` commits its decode before: `rightContext` frames before
+    /// the audio that has arrived, since the silence standing in for the rest is no speech any
+    /// later pass hears the same; once the utterance has ended, all of it.
+    static func boundary(_ speech: Utterance.Speech) -> Int {
+        ParakeetWindow.frames(before: speech.ended ? speech.samples.count : speech.arrived - rightContext * ParakeetWindow.frameSamples)
+    }
+
+    /// `hearing` with a pass over `speech` taken in, searching it for `terms`.
+    func read(_ speech: Utterance.Speech, from hearing: ParakeetHearing, spotting terms: [SpelledTerm]) throws(TranscriptionFailure) -> ParakeetHearing {
+        let windows = ParakeetWindow.windows(of: speech.samples, from: hearing.settled / ParakeetWindow.frameSamples)
+        let boundary = Self.boundary(speech)
+        var facts = ParakeetPassFacts(samples: speech.samples.count, arrived: speech.arrived, windows: windows.count, resumed: hearing.frontier.frame, boundary: boundary)
         // Logged however the pass ends, so a pass the spotter or the reading fails still says
         // what the decode did.
         defer { Self.log.info("\(facts.description, privacy: .public)") }
-        // A term's words are kept by where each sounds, as the TDT words are, so a term across
-        // the cut corrects the words after it and repeats none before it.
-        let spotted = try spot(pass.samples, from: start, hearing: terms, facts: &facts)
-            .compactMap { $0.sounding(after: pass.cut) }
-        facts.spotted = spotted.count
-        let words: [Transcript.Word]
-        do throws(ParakeetReadingError) {
-            words = HeardWord.merging(spotted, into: try vocabulary.words(tokens, from: pass.cut)).map(\.transcript)
-        } catch { throw .unreadable(.parakeet(error)) }
-        guard let last = pass.prefix.last else { return words }
-        // The words that start before the last prefix word are hearings of the words before it,
-        // and the next is the last's if it starts before that word's last frame ends, its
-        // punctuation running on past that end or not. Only that one: a word emitted after it
-        // on the same frame is a new word.
-        let before = words.prefix { $0.time.lowerBound < last.time.lowerBound }
-        let lastHeard = words.dropFirst(before.count).first.map { $0.time.lowerBound < last.time.upperBound } ?? false
-        let over = words.prefix(before.count + (lastHeard ? 1 : 0))
-        // `Hearing` keeps a confirmed word's time and takes only the text a pass reads for it.
-        let reheard = over.last.flatMap { Hearing.sameWord(last, $0) ? $0 : nil } ?? last
-        return pass.prefix.dropLast() + [reheard] + words.dropFirst(over.count)
-    }
-
-    /// The `terms` the spotter finds in `samples` from `start` on, each as its words and frames, timed from
-    /// the pass's first sample. No term is nothing to find, so its pass reads no audio for it.
-    func spot(_ samples: [Float], from start: Int, hearing terms: [SpelledTerm], facts: inout ParakeetPassFacts) throws(TranscriptionFailure) -> [SpottedTerm] {
-        guard !terms.isEmpty else { return [] }
-        let windows = ParakeetWindow.windows(of: samples, from: start / ParakeetWindow.frameSamples)
-        let frames: [[Float]]
         do {
-            frames = try EncoderWindow.rows(of: windows, by: ParakeetModel.spotterEncoder) { try spotter.logProbabilities(samples[$0.input]) }
-        } catch let failure as TranscriptionFailure {
-            throw failure
-        } catch {
-            throw .engine(error)
-        }
-        let spotting = CTCWordSpotter(terms: terms, blank: SpotterClasses.blank, wordStarts: tokenizer.wordStarts).spot(frames)
-        facts.spotterFrames = frames.count
-        facts.candidates = spotting.candidates
-        facts.outscored = spotting.outscored
-        do throws(ParakeetReadingError) {
-            return try spotting.hits.map { hit throws(ParakeetReadingError) in try hit.spotted(from: windows[0].frames.lowerBound * ParakeetWindow.frameSamples) }
-        } catch { throw .unreadable(.parakeet(error)) }
-    }
-
-    /// The tokens of `samples` from `start` on, and what the decode did.
-    func decode(_ samples: [Float], from start: Int) throws(TranscriptionFailure) -> ([TDTDecoding.EmittedToken], ParakeetPassFacts) {
-        let windows = ParakeetWindow.windows(of: samples, from: start / ParakeetWindow.frameSamples)
-        var facts = ParakeetPassFacts(samples: samples.count - start, windows: windows.count)
-        do {
-            let frames = EncodedFrames(first: windows[0].frames.lowerBound, frames: try EncoderWindow.rows(of: windows, by: ParakeetModel.encoder) { try network.encode(samples[$0.input]).frames })
+            let frames = EncodedFrames(first: windows[0].frames.lowerBound, frames: try EncoderWindow.rows(of: windows, by: ParakeetModel.encoder) { try network.encode(speech.samples[$0.input]).frames })
             facts.frames = frames.frames.count
-            let cold = TDTDecoding.Frontier(frame: frames.first, prediction: self.start.prediction, state: self.start.state)
-            return (try TDTDecoding(network: network).decode(frames, from: cold, facts: &facts).tokens, facts)
+            let decoding = TDTDecoding(network: network)
+            let (committed, frontier) = try decoding.decode(frames.before(boundary), from: hearing.frontier, facts: &facts)
+            let tentative = try decoding.decode(frames, from: frontier, facts: &facts).tokens
+            (facts.frontier, facts.committed, facts.tentative) = (frontier.frame, committed.count, tentative.count)
+            let spotted = try spot(speech.samples, in: windows, hearing: terms, facts: &facts)
+            let next = try hearing.heard(committed: committed, tentative: tentative, frontier: frontier, spotted: spotted, vocabulary: vocabulary)
+            (facts.confirmed, facts.settled) = (next.confirmed.count - hearing.confirmed.count, next.settled)
+            return next
         } catch let failure as TranscriptionFailure {
             throw failure
         } catch let reading as ParakeetReadingError {
@@ -167,6 +117,16 @@ struct ParakeetReader: Sendable {
         } catch {
             throw .engine(error)
         }
+    }
+
+    /// The `terms` the spotter finds in `samples` over `windows`, each as its words and frames.
+    /// No term is nothing to find, so its pass reads no audio for it.
+    func spot(_ samples: [Float], in windows: [EncoderWindow], hearing terms: [SpelledTerm], facts: inout ParakeetPassFacts) throws -> [SpottedTerm] {
+        guard !terms.isEmpty else { return [] }
+        let frames = try EncoderWindow.rows(of: windows, by: ParakeetModel.spotterEncoder) { try spotter.logProbabilities(samples[$0.input]) }
+        let spotting = CTCWordSpotter(terms: terms, blank: SpotterClasses.blank, wordStarts: tokenizer.wordStarts).spot(frames)
+        (facts.spotterFrames, facts.candidates, facts.outscored, facts.spotted) = (frames.count, spotting.candidates, spotting.outscored, spotting.hits.count)
+        return try spotting.hits.map { hit throws(ParakeetReadingError) in try hit.spotted(from: windows[0].frames.lowerBound * ParakeetWindow.frameSamples) }
     }
 }
 

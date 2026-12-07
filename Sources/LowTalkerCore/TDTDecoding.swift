@@ -71,7 +71,6 @@ struct TDTDecoding {
             frame += advance
             if advance > 0 { emittedHere = 0 }
         }
-        facts.tokens += tokens.count
         return (tokens, Frontier(frame: frame, prediction: prediction, state: state))
     }
 }
@@ -81,25 +80,37 @@ struct TDTDecoding {
 /// [LAW:nothing-unseen] A pass that heard nothing and one that never ran differ here: every
 /// pass that ran logs its counts, zeros included.
 struct ParakeetPassFacts: Equatable, Sendable, CustomStringConvertible {
-    /// Samples handed to the encoder, from the lead-in before the cut to the pass's end.
+    /// The speech handed to the pass, and how much of it had arrived rather than standing in
+    /// as silence for hangover still to come.
     var samples = 0
+    var arrived = 0
     var windows = 0
+    /// Encoder frames read, from where confirmation had reached.
     var frames = 0
+    /// The frame the decode resumed at, the frame it committed the decode before, and the frame
+    /// the committed decode stopped at, where the next pass resumes.
+    var resumed = 0
+    var boundary = 0
+    var frontier = 0
+    /// Tokens the joint emitted before the boundary, and after it.
+    var committed = 0
+    var tentative = 0
     var blanks = 0
-    /// Tokens the joint emitted.
-    var tokens = 0
     /// Frames left because they had emitted `maxSymbolsPerFrame` tokens.
     var forcedAdvances = 0
+    /// Words the pass confirmed, and the sample confirmation reached.
+    var confirmed = 0
+    var settled = 0
     /// Frames the spotter searched: none when the vocabulary has no term.
     var spotterFrames = 0
     /// The terms the spotter's search ended on, every end frame counted.
     var candidates = 0
     /// Terms found that the greedy reading of the same frames outscored.
     var outscored = 0
-    /// Terms put in place of the words they were heard as, from the cut on.
+    /// Terms heard, each put in place of the words it was heard as.
     var spotted = 0
 
     var description: String {
-        "parakeet pass: \(samples) samples in \(windows) windows, \(frames) frames, \(tokens) tokens, \(blanks) blanks, \(forcedAdvances) forced advances; spotter: \(spotterFrames) frames, \(candidates) candidates, \(outscored) outscored, \(spotted) spotted"
+        "parakeet pass: \(samples) samples, \(arrived) arrived, in \(windows) windows of \(frames) frames; resumed at frame \(resumed), committed \(committed) tokens before frame \(boundary) to frame \(frontier), \(tentative) tentative, \(blanks) blanks, \(forcedAdvances) forced advances; confirmed \(confirmed) words, settled at sample \(settled); spotter: \(spotterFrames) frames, \(candidates) candidates, \(outscored) outscored, \(spotted) spotted"
     }
 }

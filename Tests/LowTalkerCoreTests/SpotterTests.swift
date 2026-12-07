@@ -239,13 +239,6 @@ func tokenizer(_ pieces: [String]) throws -> SpotterTokenizer {
         #expect(merged.map(\.text) == [" Jaxxon", " merges"])
     }
 
-    /// A term across the cut keeps the words sounding after it, as the TDT words are cut.
-    @Test func aTermIsCutWordByWord() {
-        let term = SpottedTerm(words: [Self.word(" Brynleigh", 2, 3), Self.word(" Fryslie", 6, 7)], last: 7 * ParakeetWindow.frameSamples)
-        #expect(term.sounding(after: 5 * ParakeetWindow.frameSamples)?.words.map(\.text) == [" Fryslie"])
-        #expect(term.sounding(after: 9 * ParakeetWindow.frameSamples) == nil)
-    }
-
     /// Punctuation a term spells is not added again from the word it replaces; only what the
     /// word carries past it is.
     @Test func aTermsOwnPunctuationIsNotDoubled() {

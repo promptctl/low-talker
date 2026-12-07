@@ -34,36 +34,36 @@ public struct ParakeetVocabulary: Sendable {
         return pieces[token.id]
     }
 
-    /// The tokens as words from sample `cut` on, each timed from its first token's frame to the
-    /// end of its last token's and as sure as the product of its tokens' probabilities. A word
-    /// starts at each piece that starts with a space; a first piece without one starts a word
-    /// too, given the leading space every transcript word carries. A word sounding mostly before
-    /// the cut is no word of these, so its tokens are never read.
-    ///
-    /// [LAW:no-silent-failure] A control piece (`<unk>`, `<pad>`, `<|endoftext|>`, the language
-    /// tags, all spelled in angle brackets) or a probability outside 0...1 in a word from the cut
-    /// on fails the reading, naming it: dropped, it would leave a transcript missing what the
-    /// engine heard there with nothing to say so.
-    func words(_ tokens: [TDTDecoding.EmittedToken], from cut: Int) throws(ParakeetReadingError) -> [HeardWord] {
-        var spoken: [[(token: TDTDecoding.EmittedToken, piece: String)]] = []
+    /// The tokens, word by word: a word starts at each piece that starts with a space, and a first
+    /// piece without one starts a word too, given the leading space every transcript word carries.
+    /// So each word's tokens are the same however many tokens follow them.
+    func spoken(_ tokens: [TDTDecoding.EmittedToken]) throws(ParakeetReadingError) -> [[TDTDecoding.EmittedToken]] {
+        var spoken: [[TDTDecoding.EmittedToken]] = []
         for token in tokens {
-            let piece = try piece(token)
-            if spoken.isEmpty || piece.hasPrefix(" ") { spoken.append([]) }
-            spoken[spoken.count - 1].append((token, piece))
+            let startsWord = try piece(token).hasPrefix(" ")
+            if spoken.isEmpty || startsWord { spoken.append([]) }
+            spoken[spoken.count - 1].append(token)
         }
-        return try spoken
-            .filter { HeardWord.sounds(from: $0.first!.token.sample, to: $0.last!.token.sample, after: cut) }
-            .map { pieces throws(ParakeetReadingError) in try Self.word(pieces) }
+        return spoken
     }
 
-    private static func word(_ pieces: [(token: TDTDecoding.EmittedToken, piece: String)]) throws(ParakeetReadingError) -> HeardWord {
+    /// One word's tokens as the word, timed from its first token's frame to the end of its last
+    /// token's and as sure as the product of its tokens' probabilities.
+    ///
+    /// [LAW:no-silent-failure] A control piece (`<unk>`, `<pad>`, `<|endoftext|>`, the language
+    /// tags, all spelled in angle brackets) or a probability outside 0...1 fails the reading,
+    /// naming it: dropped, it would leave a transcript missing what the engine heard there with
+    /// nothing to say so.
+    func word(_ tokens: [TDTDecoding.EmittedToken]) throws(ParakeetReadingError) -> HeardWord {
         var confidence: Confidence = 1.0
-        for (token, piece) in pieces {
+        var text = ""
+        for token in tokens {
+            let piece = try piece(token)
             if piece.count > 2, piece.hasPrefix("<"), piece.hasSuffix(">") { throw .controlToken(id: token.id, piece: piece) }
             confidence = confidence * (try Self.sure(token.probability, piece))
+            text += piece
         }
-        let text = pieces.map(\.piece).joined()
-        return HeardWord(text: text.hasPrefix(" ") ? text : " " + text, first: pieces.first!.token.sample, last: pieces.last!.token.sample, confidence: confidence)
+        return HeardWord(text: text.hasPrefix(" ") ? text : " " + text, first: tokens.first!.sample, last: tokens.last!.sample, confidence: confidence)
     }
 
     static func sure(_ probability: Float, _ piece: String) throws(ParakeetReadingError) -> Confidence {
@@ -72,8 +72,8 @@ public struct ParakeetVocabulary: Sendable {
     }
 }
 
-/// A word a Parakeet pass heard, timed in samples from the pass's first: from the frame its
-/// first piece sounded on to the frame its last piece sounded on, which it holds whole.
+/// A word a Parakeet pass heard, timed in samples on the utterance's frame grid: from the frame
+/// its first piece sounded on to the frame its last piece sounded on, which it holds whole.
 struct HeardWord: Equatable, Sendable {
     let text: String
     let first: Int
@@ -81,15 +81,19 @@ struct HeardWord: Equatable, Sendable {
     let confidence: Confidence
 
     /// [LAW:one-source-of-truth] Where a word sounding from the frame at `first` to the frame at
-    /// `last` is heard: on the side of `cut` its midpoint is. The cut and the merge of spotted
-    /// words both place a word by this.
-    static func sounds(from first: Int, to last: Int, after cut: Int) -> Bool {
-        (first + last + ParakeetWindow.frameSamples) / 2 >= cut
+    /// `last` is heard: on the side of `point` its midpoint is. Confirmation and the merge of
+    /// spotted words both place a word by this.
+    static func sounds(from first: Int, to last: Int, after point: Int) -> Bool {
+        (first + last + ParakeetWindow.frameSamples) / 2 >= point
+    }
+
+    func sounds(after point: Int) -> Bool {
+        Self.sounds(from: first, to: last, after: point)
     }
 
     /// Whether this word's midpoint is among the frames from `first` to `last`.
     func sounds(within first: Int, _ last: Int) -> Bool {
-        Self.sounds(from: self.first, to: self.last, after: first) && !Self.sounds(from: self.first, to: self.last, after: last + ParakeetWindow.frameSamples)
+        sounds(after: first) && !sounds(after: last + ParakeetWindow.frameSamples)
     }
 
     var transcript: Transcript.Word {
@@ -130,12 +134,8 @@ struct SpottedTerm: Equatable, Sendable {
     let words: [HeardWord]
     let last: Int
 
-    /// The words of this term that sound from `cut` on, by the rule TDT words are cut by, or nil
-    /// where none do.
-    func sounding(after cut: Int) -> SpottedTerm? {
-        let kept = words.filter { HeardWord.sounds(from: $0.first, to: $0.last, after: cut) }
-        return kept.isEmpty ? nil : SpottedTerm(words: kept, last: last)
-    }
+    /// The sample the first frame it was heard over starts at.
+    var first: Int { words[0].first }
 }
 
 /// A Parakeet model that could not be loaded: its files, its vocabulary, or a model whose inputs
