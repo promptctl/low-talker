@@ -46,9 +46,8 @@ struct ParakeetHearing: PassBookkeeping {
     /// began.
     static var hears: Utterance.Extent { .arrived }
 
-    /// [LAW:types-are-the-program] Nothing is repunctuated: a word is confirmed only once a
-    /// committed word opens after it, so its punctuation is confirmed with it and no later
-    /// pass reads it again.
+    /// Nothing is repunctuated: a word is confirmed only once a committed word opens after it, so
+    /// its punctuation is confirmed with it, and `heard` only ever appends to the confirmed words.
     func partial(unread: Partial.Unread?) -> Partial {
         Partial(confirmed: Transcript(words: confirmed), tentative: Transcript(words: unconfirmed), repunctuated: 0, unread: unread)
     }
