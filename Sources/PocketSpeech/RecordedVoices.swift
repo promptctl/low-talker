@@ -159,27 +159,37 @@ struct RecordedVoices: Sendable {
         try write(CachedRecording(bytes: result.snapshot, level: result.level), to: url)
     }
 
+    // [LAW:one-source-of-truth] The source is the user's handle for retrying
+    // a change. Retire all derived copies before committing that change.
+    private func retireCaches(_ id: UUID) throws {
+        do { try FileManager.default.removeItem(at: encoded.appending(path: id.uuidString)) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+    }
+
     @MainActor func publish(_ voice: RecordedVoice, replacing previous: RecordedVoice?, conditioning: VoiceConditioning) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let source = sourcePath(voice.id)
         if let previous {
-            guard try decode(RecordedVoice.self, at: source).revision == previous.revision else { throw VoiceLibraryError.changed }
+            guard previous.id == voice.id, try decode(RecordedVoice.self, at: source).revision == previous.revision else { throw VoiceLibraryError.changed }
+            try retireCaches(voice.id)
         } else if fm.fileExists(atPath: source.path) { throw VoiceLibraryError.changed }
         let folder = cacheDirectory(voice)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         do {
             try writeCache(conditioning, to: cacheFile(voice))
             try write(voice, to: source)
-        } catch { try? fm.removeItem(at: folder); throw error }
-        if let previous, fm.fileExists(atPath: cacheDirectory(previous).path) { try fm.removeItem(at: cacheDirectory(previous)) }
+        } catch {
+            do { try retireCaches(voice.id) }
+            catch { Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_rollback_failed code=\((error as NSError).code)") }
+            throw error
+        }
     }
 
     @MainActor func remove(_ voice: RecordedVoice) throws {
         let url = sourcePath(voice.id)
         guard try decode(RecordedVoice.self, at: url).revision == voice.revision else { throw VoiceLibraryError.changed }
+        try retireCaches(voice.id)
         try FileManager.default.removeItem(at: url)
-        let folder = encoded.appending(path: voice.id.uuidString)
-        if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
     }
 }

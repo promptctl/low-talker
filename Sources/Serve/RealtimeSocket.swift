@@ -702,7 +702,9 @@ extension Reader {
     /// The client's next message, its fragments gathered by `assembler`.
     mutating func message(_ assembler: inout WebSocket.Assembler, limit: Int) async throws -> WebSocket.Message {
         while true {
-            let frame = try await next { bytes throws(WebSocket.Violation) in try WebSocket.parse(bytes, limit: limit) }
+            // [LAW:locality-or-seam] Let next infer the throwing closure. An explicit
+            // typed throw here crashes Swift 6.4 during IR generation.
+            let frame = try await next { bytes in try WebSocket.parse(bytes, limit: limit) }
             if let message = try assembler.take(frame, limit: limit) { return message }
         }
     }

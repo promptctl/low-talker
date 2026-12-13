@@ -151,8 +151,13 @@ test: signing-identity
 	$(MAKE) check-licenses
 
 .PHONY: pocket-replay
+# [LAW:verifiable-goals] SwiftPM can succeed when a filter selects no tests.
+# Require the completed replay's report as well as a successful test run.
 pocket-replay:
-	POCKET_REPLAY_STORE="$(MODEL_SOURCE)" swift test --filter PocketReplayTests
+	@set -eu; report=$$(mktemp); trap 'rm -f "$$report"' EXIT; \
+	POCKET_REPLAY_STORE="$(MODEL_SOURCE)" POCKET_REPLAY_REPORT="$$report" swift test --filter PocketReplayTests; \
+	test -s "$$report" || { echo 'Pocket TTS replay did not complete' >&2; exit 1; }; \
+	cat "$$report"
 
 .PHONY: ios-libraries
 ios-libraries:

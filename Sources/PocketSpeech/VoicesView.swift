@@ -11,18 +11,37 @@ import QuickLook
 #endif
 
 /// App-only playback. A voice can be auditioned while it is hidden from the OS.
-@MainActor final class Audition: ObservableObject {
+@MainActor final class Audition: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    struct Preview {
+        let identifier: String
+        var preparing = true
+    }
+    @Published private(set) var preview: Preview?
     private var player: AVAudioPlayer?
     private var task: Task<Void, Never>?
+    private var playbackError: ((Error) -> Void)?
 
-    func stop() { task?.cancel(); player?.stop() }
-    func play(_ voice: ProviderVoice, library: PocketSpeech, onError: @escaping (Error) -> Void) {
+    func stop() {
+        task?.cancel()
+        task = nil
+        player?.delegate = nil
+        player?.stop()
+        player = nil
+        playbackError = nil
+        preview = nil
+    }
+
+    func play(_ voice: ProviderVoice, load: @escaping @Sendable () async throws -> any Synthesizer, onError: @escaping (Error) -> Void) {
         stop()
+        preview = Preview(identifier: voice.identifier)
         task = Task {
             do {
-                let synth = try await library.synthesizer()
+                try Task.checkCancellation()
+                let synth = try await load()
+                try Task.checkCancellation()
                 let data = Mutex<[Int16]>([])
                 let conditioning = try await voice.load()
+                try Task.checkCancellation()
                 try await synth.synthesize(VoiceLevel.sentence, voice: conditioning, seed: VoiceLevel.seed) { frame in
                     try Task.checkCancellation()
                     data.withLock { samples in samples.append(contentsOf: conditioning.level.apply(frame.samples).map { Int16((min(1, max(-1, $0)) * 32767).rounded()) }) }
@@ -37,8 +56,34 @@ import QuickLook
                 append(UInt16(2)); append(UInt16(16)); wav.append(Data("data".utf8)); append(UInt32(pcm.count)); wav.append(pcm)
                 let player = try AVAudioPlayer(data: wav)
                 self.player = player
+                playbackError = onError
+                player.delegate = self
                 guard player.play() else { throw CocoaError(.fileReadUnknown) }
-            } catch is CancellationError {} catch { if !Task.isCancelled { onError(error) } }
+                preview?.preparing = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                stop()
+                onError(error)
+            }
+        }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        finished(ObjectIdentifier(player), error: flag ? nil : CocoaError(.fileReadUnknown))
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        finished(ObjectIdentifier(player), error: error ?? CocoaError(.fileReadCorruptFile))
+    }
+
+    // [LAW:no-ambient-temporal-coupling] A callback from a previous preview
+    // must never stop the one the user has since started.
+    private nonisolated func finished(_ id: ObjectIdentifier, error: Error?) {
+        Task { @MainActor [weak self] in
+            guard let self, let player, ObjectIdentifier(player) == id else { return }
+            let report = playbackError
+            stop()
+            if let error { report?(error) }
         }
     }
 }
@@ -99,10 +144,18 @@ public struct VoicesView: View {
                 HStack {
                     Text(voice.name)
                     Spacer()
-                    Button("Preview") {
-                        if let library { audition.play(voice, library: library) { error = $0.localizedDescription } }
+                    if let preview = audition.preview, preview.identifier == voice.identifier {
+                        if preview.preparing {
+                            ProgressView().controlSize(.small).accessibilityLabel("Preparing " + voice.name)
+                        }
+                        Button("Stop") { audition.stop() }
+                            .accessibilityLabel("Stop preview of " + voice.name)
+                    } else {
+                        Button("Preview") {
+                            if let library { preview(voice, library: library) }
+                        }
+                        .accessibilityLabel("Preview " + voice.name)
                     }
-                    .accessibilityLabel("Preview " + voice.name)
                     Toggle("Show in system voices", isOn: Binding(
                         get: { enabled.contains(voice.identifier) },
                         set: { flag in
@@ -152,7 +205,7 @@ public struct VoicesView: View {
             if let library {
                 RecordVoiceView(library: library, choice: choice) { made in
                     reload()
-                    audition.play(made, library: library) { error = $0.localizedDescription }
+                    preview(made, library: library)
                 }
             }
         }
@@ -164,6 +217,11 @@ public struct VoicesView: View {
         }
         .onAppear { reload() }
         .onDisappear { audition.stop() }
+    }
+
+    private func preview(_ voice: ProviderVoice, library: PocketSpeech) {
+        error = nil
+        audition.play(voice, load: { try await library.synthesizer() }) { error = $0.localizedDescription }
     }
 
     private func edit(_ id: UUID) {

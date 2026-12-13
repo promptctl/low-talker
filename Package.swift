@@ -41,7 +41,7 @@ let package = Package(
     targets: [
         .target(name: "ModelStorage"),
         .target(name: "PocketSpeech", dependencies: ["Identity", "SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
-        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis"]),
+        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechProvider", "SpeechSynthesis", "TestProbes"]),
         .target(name: "SpeechRender"),
         .systemLibrary(name: "CExpat"),
         .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),
@@ -250,7 +250,7 @@ let package = Package(
         ),
         // The speech gate replayed over the bench, for `make gate-replay`; `make test` builds it
         // and skips it. Its own target so nothing in the core's suite or Sources knows of it.
-        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
+        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis", "SpeechProvider", "TestProbes", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
         .testTarget(name: "GateReplayTests", dependencies: ["LowTalkerCore"]),
     ]
 )

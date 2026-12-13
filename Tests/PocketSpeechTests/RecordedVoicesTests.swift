@@ -51,6 +51,50 @@ import Testing
     #expect(try provider.sources().isEmpty)
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "Encoded").path).isEmpty)
 }
+@Test(arguments: [false, true])
+@MainActor func failedCacheCleanupKeepsTheOriginalTakeForRetry(retake: Bool) throws {
+    let fm = FileManager.default
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let id = UUID()
+    let first = try RecordedVoice(id: id, name: "First", recording: VoiceRecording(samples: [0.2]))
+    let next = try RecordedVoice(id: id, name: "New take", recording: VoiceRecording(samples: [0.3]))
+    let conditioning = VoiceConditioning(snapshot: Data([1]))
+    try library.publish(first, replacing: nil, conditioning: conditioning)
+    let folder = root.appending(path: "Encoded/\(id.uuidString)")
+    let old = folder.appending(path: first.revision.uuidString)
+    func change() throws {
+        if retake { try library.publish(next, replacing: first, conditioning: conditioning) }
+        else { try library.remove(first) }
+    }
+    try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: old.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: old.path) }
+    #expect(throws: (any Error).self) { try change() }
+    try #require(library.sources().map(\.revision) == [first.revision])
+    #expect(try fm.contentsOfDirectory(atPath: folder.path) == [first.revision.uuidString])
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: old.path)
+    try change()
+    if retake {
+        #expect(try library.sources().map(\.revision) == [next.revision])
+        #expect(!fm.fileExists(atPath: old.path))
+        try library.remove(next)
+    }
+    #expect(try library.sources().isEmpty)
+    #expect(!fm.fileExists(atPath: folder.path))
+}
+
+@Test @MainActor func deletionResumesIfOnlyTheSourceRemains() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let take = try RecordedVoice(id: UUID(), name: "First", recording: VoiceRecording(samples: [0.2]))
+    try library.publish(take, replacing: nil, conditioning: .init(snapshot: Data([1])))
+    try FileManager.default.removeItem(at: root.appending(path: "Encoded"))
+    try library.remove(take)
+    #expect(try library.sources().isEmpty)
+}
+
 @Test func recordingGivesTheReaderAPassageAndAnAudibleLengthOfTime() {
     #expect(RecordingStep.countdown == [3, 2, 1])
     #expect(RecordingStep.passage.split(separator: " ").count >= 15)
