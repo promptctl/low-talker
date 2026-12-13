@@ -50,8 +50,7 @@ private struct RequestMarkers: @unchecked Sendable {
 public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Sendable {
     private let output: AUAudioUnitBus
     private var buses: AUAudioUnitBusArray!
-    private let installed: @Sendable () throws -> [ProviderVoice]
-    private let selection: SystemVoiceSelection
+    private let availableVoices: @Sendable () throws -> [ProviderVoice]
     private let synthesizer: PreparedSynthesizer
     private let audio: RenderBuffer
     private let active = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
@@ -62,20 +61,11 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                 load: @escaping @Sendable () async throws -> any Synthesizer) throws {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeechFrame.sampleRate), channels: 1) else { throw ProviderError.invalidFormat }
         output = try AUAudioUnitBus(format: format)
-        installed = voices
-        self.selection = selection
+        // [LAW:single-enforcer] A host can retain an identifier after the user
+        // hides it. Listing and synthesis both consult the current selection.
+        availableVoices = { try selection.advertised(voices()) }
         audio = try RenderBuffer()
-        let prepared = PreparedSynthesizer()
-        synthesizer = prepared
-        Task.detached {
-            ProviderMemory.sample("before_model")
-            do {
-                let model = try await load()
-                ProviderMemory.sample("model_ready")
-                await prepared.complete(.success(model))
-            }
-            catch { await prepared.complete(.failure(error)) }
-        }
+        synthesizer = PreparedSynthesizer(load: load)
         try super.init(componentDescription: componentDescription, options: options)
         buses = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [output])
         isRenderingOffline = true
@@ -91,7 +81,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
 
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            do { return try selection.advertised(installed()).map(\.systemVoice) }
+            do { return try availableVoices().map(\.systemVoice) }
             catch { log.error("voice_catalog_unavailable error=\(String(describing: error), privacy: .public)"); return [] }
         }
         set {}
@@ -112,7 +102,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
         active.withLock { previous in
             previous?.cancel()
             let generation = SpeechRenderBegin(audio.pointer)
-            previous = Task.detached { [synthesizer, installed, audio, log] in
+            previous = Task.detached { [synthesizer, availableVoices, audio, log] in
                 let clock = ContinuousClock(), start = clock.now
                 let metrics = OSAllocatedUnfairLock(initialState: (first: Duration?.none, count: 0, pending: NSRange?.none))
                 var outcome = "finished", length = 0, rate = 1.0
@@ -126,7 +116,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                     let utterance = try Utterance(ssml: source)
                     length = utterance.parts.reduce(0) { $0 + $1.text.utf16.count }
                     rate = utterance.parts.first?.prosody.rate ?? 1
-                    guard let voice = try installed().first(where: { $0.identifier == identifier }) else { throw ProviderError.unknownVoice }
+                    guard let voice = try availableVoices().first(where: { $0.identifier == identifier }) else { throw ProviderError.unknownVoice }
                     let model = try await synthesizer.get()
                     try Task.checkCancellation()
                     let conditioning = try await voice.load()

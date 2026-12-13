@@ -91,7 +91,7 @@ struct RecordVoiceView: View {
         step = .requestingMicrophone
         capture = Task { @MainActor in
             do {
-                let store = try library.recordings.get()
+                let store = try library.recordings
                 try await GuidedRecording.run(authorize: { await AVAudioApplication.requestRecordPermission() },
                     tick: { try await Task.sleep(for: .seconds(1)) }, capture: recorder.capture,
                     prepare: library.encode, update: { step = $0 }) { take, conditioning in

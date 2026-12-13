@@ -83,11 +83,30 @@ struct RecordedVoices: Sendable {
         return Self(root: url.appending(path: "Recordings"))
     }
 
-    func sources() throws -> [RecordedVoice] {
-        let fm = FileManager.default
-        let files: [URL]
-        do { files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) }
+    private func entries() throws -> [URL] {
+        do { return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile { return [] }
+    }
+
+    func sources() throws -> [RecordedVoice] { try sources(in: entries()) }
+
+    // [LAW:no-ambient-temporal-coupling] Only the app writes sources, on this
+    // actor. No write can still own a staging file when the app opens Voices.
+    // A provider reading concurrently must never perform this cleanup.
+    @MainActor func openLibrary() throws -> [RecordedVoice] {
+        let files = try entries()
+        for file in files {
+            let name = file.lastPathComponent
+            guard name.first == ".", UUID(uuidString: String(name.dropFirst())) != nil,
+                  try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            try FileManager.default.removeItem(at: file)
+        }
+        let takes = sources(in: files)
+        for take in takes { try prepareCache(take) }
+        return takes
+    }
+
+    private func sources(in files: [URL]) -> [RecordedVoice] {
         return files.filter { $0.pathExtension == "voice" }.compactMap { url in
             do {
                 let source = try decode(RecordedVoice.self, at: url)
@@ -127,13 +146,7 @@ struct RecordedVoices: Sendable {
         let result = try await make(voice.recording())
         try Task.checkCancellation()
         guard try decode(RecordedVoice.self, at: sourcePath(voice.id)).revision == voice.revision else { throw VoiceLibraryError.changed }
-        do {
-            // Only the app creates revision directories. A synthesis completing
-            // after deletion cannot recreate them and resurrect a voice.
-            try writeCache(result, to: file)
-        } catch {
-            Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_write_failed code=\((error as NSError).code)")
-        }
+        cache(result, for: voice)
         return result
     }
 
@@ -145,6 +158,7 @@ struct RecordedVoices: Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let bytes = try encoder.encode(value)
+        // openLibrary can identify a source stage left by a terminated writer.
         let temp = url.deletingLastPathComponent().appending(path: "." + UUID().uuidString)
         let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -155,31 +169,52 @@ struct RecordedVoices: Sendable {
         guard rename(temp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
-    private func writeCache(_ result: VoiceConditioning, to url: URL) throws {
-        try write(CachedRecording(bytes: result.snapshot, level: result.level), to: url)
+    // [LAW:single-enforcer] Only the app creates revision directories. A late
+    // synthesis cannot resurrect a deleted take. Cache misses are recoverable.
+    private func cache(_ result: VoiceConditioning, for voice: RecordedVoice) {
+        do { try write(CachedRecording(bytes: result.snapshot, level: result.level), to: cacheFile(voice)) }
+        catch { Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_write_failed code=\((error as NSError).code)") }
+    }
+
+    @MainActor private func prepareCache(_ voice: RecordedVoice) throws {
+        try FileManager.default.createDirectory(at: cacheDirectory(voice), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+
+    // [LAW:one-source-of-truth] The source is the user's handle for retrying
+    // a change. Retire all derived copies before committing that change.
+    private func retireCaches(_ id: UUID) throws {
+        do { try FileManager.default.removeItem(at: encoded.appending(path: id.uuidString)) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+    }
+
+    @MainActor private func change(_ id: UUID, replacing previous: RecordedVoice?, commit: (URL) throws -> Void) throws {
+        let source = sourcePath(id)
+        if let previous {
+            guard previous.id == id, try decode(RecordedVoice.self, at: source).revision == previous.revision else { throw VoiceLibraryError.changed }
+            try retireCaches(id)
+        } else if FileManager.default.fileExists(atPath: source.path) { throw VoiceLibraryError.changed }
+        do { try commit(source) }
+        catch {
+            // The atomic source update failed. Restore the surviving take's
+            // ability to retain its next encoding, even after a failed delete.
+            if let previous {
+                do { try prepareCache(previous) }
+                catch { Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_restore_failed code=\((error as NSError).code)") }
+            }
+            throw error
+        }
     }
 
     @MainActor func publish(_ voice: RecordedVoice, replacing previous: RecordedVoice?, conditioning: VoiceConditioning) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let source = sourcePath(voice.id)
-        if let previous {
-            guard try decode(RecordedVoice.self, at: source).revision == previous.revision else { throw VoiceLibraryError.changed }
-        } else if fm.fileExists(atPath: source.path) { throw VoiceLibraryError.changed }
-        let folder = cacheDirectory(voice)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        do {
-            try writeCache(conditioning, to: cacheFile(voice))
+        try change(voice.id, replacing: previous) { source in
+            try prepareCache(voice)
             try write(voice, to: source)
-        } catch { try? fm.removeItem(at: folder); throw error }
-        if let previous, fm.fileExists(atPath: cacheDirectory(previous).path) { try fm.removeItem(at: cacheDirectory(previous)) }
+        }
+        // The source must be visible before a derived copy can be left behind.
+        cache(conditioning, for: voice)
     }
 
     @MainActor func remove(_ voice: RecordedVoice) throws {
-        let url = sourcePath(voice.id)
-        guard try decode(RecordedVoice.self, at: url).revision == voice.revision else { throw VoiceLibraryError.changed }
-        try FileManager.default.removeItem(at: url)
-        let folder = encoded.appending(path: voice.id.uuidString)
-        if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+        try change(voice.id, replacing: voice) { try FileManager.default.removeItem(at: $0) }
     }
 }

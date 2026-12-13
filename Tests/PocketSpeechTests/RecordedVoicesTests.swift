@@ -51,6 +51,103 @@ import Testing
     #expect(try provider.sources().isEmpty)
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "Encoded").path).isEmpty)
 }
+@Test(arguments: [false, true])
+@MainActor func failedCacheCleanupKeepsTheOriginalTakeForRetry(retake: Bool) throws {
+    let fm = FileManager.default
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let id = UUID()
+    let first = try RecordedVoice(id: id, name: "First", recording: VoiceRecording(samples: [0.2]))
+    let next = try RecordedVoice(id: id, name: "New take", recording: VoiceRecording(samples: [0.3]))
+    let conditioning = VoiceConditioning(snapshot: Data([1]))
+    try library.publish(first, replacing: nil, conditioning: conditioning)
+    let folder = root.appending(path: "Encoded/\(id.uuidString)")
+    let old = folder.appending(path: first.revision.uuidString)
+    func change() throws {
+        if retake { try library.publish(next, replacing: first, conditioning: conditioning) }
+        else { try library.remove(first) }
+    }
+    try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: old.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: old.path) }
+    #expect(throws: (any Error).self) { try change() }
+    try #require(library.sources().map(\.revision) == [first.revision])
+    #expect(try fm.contentsOfDirectory(atPath: folder.path) == [first.revision.uuidString])
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: old.path)
+    try change()
+    if retake {
+        #expect(try library.sources().map(\.revision) == [next.revision])
+        #expect(!fm.fileExists(atPath: old.path))
+        try library.remove(next)
+    }
+    #expect(try library.sources().isEmpty)
+    #expect(!fm.fileExists(atPath: folder.path))
+}
+
+@Test(arguments: [false, true])
+@MainActor func aSourceWriteFailureLeavesTheSurvivingTakeCacheable(retake: Bool) async throws {
+    let fm = FileManager.default
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let take = try RecordedVoice(id: UUID(), name: "First", recording: VoiceRecording(samples: [0.2]))
+    let next = try RecordedVoice(id: take.id, name: "Next", recording: VoiceRecording(samples: [0.3]))
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "PocketSynthesisTests/Fixtures/stub.safetensors")
+    let conditioning = VoiceConditioning(snapshot: try Data(contentsOf: fixture))
+    try library.publish(take, replacing: nil, conditioning: conditioning)
+    try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path) }
+    #expect(throws: (any Error).self) {
+        if retake { try library.publish(next, replacing: take, conditioning: conditioning) }
+        else { try library.remove(take) }
+    }
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+    try #require(library.sources().map(\.revision) == [take.revision])
+    _ = try await library.conditioning(take) { _ in conditioning }
+    _ = try await library.conditioning(take) { _ in Issue.record("Could not retain restored encoding"); return conditioning }
+    try library.remove(take)
+}
+
+@Test @MainActor func reopeningRecoversAnInterruptedWriteWithoutRacingProviderReads() async throws {
+    let fm = FileManager.default
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let take = try RecordedVoice(id: UUID(), name: "First", recording: VoiceRecording(samples: [0.2]))
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "PocketSynthesisTests/Fixtures/stub.safetensors")
+    let conditioning = VoiceConditioning(snapshot: try Data(contentsOf: fixture))
+    try library.publish(take, replacing: nil, conditioning: conditioning)
+    let stage = root.appending(path: "." + UUID().uuidString)
+    let unrelated = root.appending(path: ".unrelated")
+    try fm.copyItem(at: library.sourcePath(take.id), to: stage)
+    try Data([1]).write(to: unrelated)
+    try fm.removeItem(at: root.appending(path: "Encoded"))
+    let provider = RecordedVoices(root: root)
+    #expect(try provider.sources().map(\.revision) == [take.revision])
+    #expect(fm.fileExists(atPath: stage.path))
+    let reopened = RecordedVoices(root: root)
+    #expect(try reopened.openLibrary().map(\.revision) == [take.revision])
+    #expect(!fm.fileExists(atPath: stage.path))
+    #expect(fm.fileExists(atPath: unrelated.path))
+    _ = try await provider.conditioning(take) { _ in conditioning }
+    _ = try await provider.conditioning(take) { _ in Issue.record("Lost the regenerated cache after reopening"); return conditioning }
+    try reopened.remove(take)
+    #expect(try provider.sources().isEmpty)
+}
+
+@Test @MainActor func deletionResumesIfOnlyTheSourceRemains() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let take = try RecordedVoice(id: UUID(), name: "First", recording: VoiceRecording(samples: [0.2]))
+    try library.publish(take, replacing: nil, conditioning: .init(snapshot: Data([1])))
+    try FileManager.default.removeItem(at: root.appending(path: "Encoded"))
+    try library.remove(take)
+    #expect(try library.sources().isEmpty)
+}
+
 @Test func recordingGivesTheReaderAPassageAndAnAudibleLengthOfTime() {
     #expect(RecordingStep.countdown == [3, 2, 1])
     #expect(RecordingStep.passage.split(separator: " ").count >= 15)

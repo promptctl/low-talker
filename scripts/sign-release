@@ -55,6 +55,8 @@ fetched="$derived/fetched-store"
 # the Mac that last ran `make sbom` had, the committed SBOM held to this checkout, and every
 # component in it held to the accepted licenses: this release is the distribution.
 make check-licenses MODEL_SOURCE="$fetched" >&2
+# [LAW:verifiable-goals] Check actual speech before signing either package.
+make pocket-replay MODEL_SOURCE="$fetched" >&2
 
 fail() {
   echo "sign-release: $1" >&2

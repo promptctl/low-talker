@@ -41,7 +41,7 @@ let package = Package(
     targets: [
         .target(name: "ModelStorage"),
         .target(name: "PocketSpeech", dependencies: ["Identity", "SpeechProvider", "PocketSynthesis", "SpeechSynthesis", "ModelStorage", "PocketVoice"]),
-        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis"]),
+        .testTarget(name: "PocketSpeechTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechProvider", "SpeechSynthesis", "TestProbes"]),
         .target(name: "SpeechRender"),
         .systemLibrary(name: "CExpat"),
         .target(name: "SpeechProvider", dependencies: ["CExpat", "SpeechRender", "SpeechSynthesis", "Identity"]),
@@ -118,7 +118,7 @@ let package = Package(
         // test targets cannot import one another's sources, and in no product because
         // nothing ships it. Its fixtures are the stub Parakeet models the core's adapter tests
         // and the bench's tests both load. [LAW:one-source-of-truth]
-        .target(name: "TestProbes", dependencies: ["LowTalkerCore", "Uptime"], resources: [.copy("Fixtures")]),
+        .target(name: "TestProbes", dependencies: ["Identity", "LowTalkerCore", "Uptime"], resources: [.copy("Fixtures")]),
         // The one fake of the engine port and the contract it is held to, beside the port, so
         // every caller's tests hear on the engine the contract checks. In no product.
         // [LAW:one-source-of-truth]
@@ -250,7 +250,7 @@ let package = Package(
         ),
         // The speech gate replayed over the bench, for `make gate-replay`; `make test` builds it
         // and skips it. Its own target so nothing in the core's suite or Sources knows of it.
-        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
+        .testTarget(name: "PocketReplayTests", dependencies: ["PocketSpeech", "PocketSynthesis", "SpeechSynthesis", "SpeechProvider", "TestProbes", "PocketVoice", "ModelStorage", "LowTalkerCore"]),
         .testTarget(name: "GateReplayTests", dependencies: ["LowTalkerCore"]),
     ]
 )

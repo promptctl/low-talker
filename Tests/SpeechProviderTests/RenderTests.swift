@@ -1,9 +1,11 @@
 import AudioToolbox
 import AVFoundation
-import SpeechProvider
+@testable import SpeechProvider
 import SpeechRender
 import SpeechSynthesis
 import SpeechSynthesisFakes
+import Synchronization
+import TestProbes
 import Testing
 
 @Test func aFinalPartialBufferReportsOnlyTheValidByteCount() throws {
@@ -51,9 +53,7 @@ import Testing
     defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
     let selection = SystemVoiceSelection(domain: domain, changed: {})
     let voices = ["one", "two"].map { name in ProviderVoice(key: name, name: name, initiallyVisible: name == "one") { .init(snapshot: Data()) } }
-    let component = AudioComponentDescription(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
-                                             componentManufacturer: 0x50724374, componentFlags: 0, componentFlagsMask: 0)
-    let unit = try SpeechUnit(componentDescription: component, voices: { voices }, selection: selection, load: { FakeSynthesizer() })
+    let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { voices }, selection: selection, load: { FakeSynthesizer() })
     try unit.allocateRenderResources()
     defer { unit.deallocateRenderResources() }
     #expect(unit.speechVoices.map(\.name) == ["one"])
@@ -61,7 +61,7 @@ import Testing
     #expect(unit.speechVoices.map(\.name) == ["one", "two"])
     try selection.setEnabled(false)
     #expect(unit.speechVoices.isEmpty)
-    try SystemVoiceSelection(domain: domain).setEnabled(true)
+    try SystemVoiceSelection(domain: domain, changed: {}).setEnabled(true)
     #expect(unit.speechVoices.map(\.name) == ["one", "two"])
     let request = AVSpeechSynthesisProviderRequest(ssmlRepresentation: "<speak>Hello &amp; goodbye!</speak>", voice: unit.speechVoices[1])
     unit.synthesizeSpeechRequest(request)
@@ -100,12 +100,98 @@ import Testing
     #expect(flags.contains(.offlineUnitRenderAction_Complete))
 }
 
+private func speak(_ saved: AVSpeechSynthesisProviderVoice, on unit: SpeechUnit) async -> OfflinePull {
+    unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello.</speak>", voice: saved))
+    return await OfflinePull.read(unit, count: 4096)
+}
+
+@Test func aRetainedVoiceRespectsBothSwitchesBeforeReadingItsSnapshot() async throws {
+    let domain = "lowtalker-test-" + UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
+    let selection = SystemVoiceSelection(domain: domain, changed: {})
+    let reads = Mutex(0)
+    let voice = ProviderVoice(key: "saved", name: "Saved", initiallyVisible: true) {
+        reads.withLock { $0 += 1 }
+        return .init(snapshot: Data())
+    }
+    let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { [voice] }, selection: selection, load: { FakeSynthesizer(frames: 1) })
+    try unit.allocateRenderResources()
+    defer { unit.deallocateRenderResources() }
+    let saved = try #require(unit.speechVoices.first)
+    try selection.set(voice.identifier, visible: false, default: voice.identifier)
+    let hidden = await speak(saved, on: unit)
+    #expect(hidden.status == noErr && hidden.complete && hidden.pcm.isEmpty)
+    try selection.set(voice.identifier, visible: true, default: voice.identifier)
+    try selection.setEnabled(false)
+    let disabled = await speak(saved, on: unit)
+    #expect(disabled.status == noErr && disabled.complete && disabled.pcm.isEmpty)
+    #expect(reads.withLock { $0 } == 0)
+    try selection.setEnabled(true)
+    let restored = await speak(saved, on: unit)
+    #expect(restored.status == noErr && restored.complete && restored.pcm.count == SpeechFrame.sampleCount)
+    #expect(reads.withLock { $0 } == 1)
+}
+
+@Test func aFailedLoadCanRecoverOnTheSameAudioUnitAndReuseTheModel() async throws {
+    let voice = ProviderVoice(key: "normal", name: "Working", initiallyVisible: true) { .init(snapshot: Data()) }
+    let available = Mutex(false), successes = Mutex(0)
+    let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { [voice] }, selection: .init(domain: UUID().uuidString)) {
+        guard available.withLock({ $0 }) else { throw CocoaError(.fileReadUnknown) }
+        successes.withLock { $0 += 1 }
+        return FakeSynthesizer(frames: 1)
+    }
+    try unit.allocateRenderResources()
+    defer { unit.deallocateRenderResources() }
+    let saved = try #require(unit.speechVoices.first)
+    let failed = await speak(saved, on: unit)
+    #expect(failed.status == noErr && failed.complete && failed.pcm.isEmpty)
+    available.withLock { $0 = true }
+    for _ in 0..<2 {
+        let recovered = await speak(saved, on: unit)
+        #expect(recovered.status == noErr && recovered.complete && recovered.pcm.count == SpeechFrame.sampleCount)
+    }
+    #expect(successes.withLock { $0 } == 1)
+}
+
+private extension PreparedSynthesizer {
+    // [LAW:no-ambient-temporal-coupling] Run on the loader's actor. A second
+    // caller can enter only when the first has suspended waiting for its model.
+    func request(entered: Gate) async throws -> any Synthesizer {
+        entered.open()
+        return try await get()
+    }
+}
+
+@Test func cancellingOneRequestLeavesTheSharedColdLoadRunning() async throws {
+    let loading = Gate(), attempts = Mutex(0)
+    let prepared = PreparedSynthesizer {
+        attempts.withLock { $0 += 1 }
+        await loading.wait()
+        try Task.checkCancellation()
+        return FakeSynthesizer()
+    }
+    await loading.changed.settled { loading.waiting == 1 }
+    let started = Gate(), joined = Gate()
+    let first = Task { try await prepared.request(entered: started) }
+    await started.wait()
+    let second = Task { try await prepared.request(entered: joined) }
+    await joined.wait()
+    first.cancel()
+    await #expect(throws: CancellationError.self) { _ = try await first.value }
+    #expect(loading.waiting == 1)
+    loading.open()
+    _ = try await second.value
+    #expect(attempts.withLock { $0 } == 1)
+}
+
 @Test func interruptedOrFailedAURequestsEndAndAnotherRequestCanStartCleanly() async throws {
-    let voice = ProviderVoice(key: "normal", name: "Working") { .init(snapshot: Data()) }
+    let domain = "lowtalker-test-" + UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
+    let selection = SystemVoiceSelection(domain: domain, changed: {})
+    let voice = ProviderVoice(key: "normal", name: "Working", initiallyVisible: true) { .init(snapshot: Data()) }
     let badVoice = ProviderVoice(key: "missing-cache", name: "Missing cache") { throw CocoaError(.fileReadNoSuchFile) }
-    let desc = AudioComponentDescription(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
-                                         componentManufacturer: 0x50724374, componentFlags: 0, componentFlagsMask: 0)
-    let unit = try SpeechUnit(componentDescription: desc, voices: { [voice, badVoice] }, load: { FakeSynthesizer(frames: 64) })
+    try selection.set(badVoice.identifier, visible: true, default: voice.identifier)
+    let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { [voice, badVoice] }, selection: selection, load: { FakeSynthesizer(frames: 64) })
     try unit.allocateRenderResources()
     defer { unit.cancelSpeechRequest(); unit.deallocateRenderResources() }
     func request(_ id: String) -> AVSpeechSynthesisProviderRequest {

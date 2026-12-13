@@ -107,8 +107,8 @@ public nonisolated final class Notices: Sendable {
 }
 
 extension NoticeSender {
-    /// Tells the app `notice`.
-    public func tell(_ notice: Notices.Notice) -> Told {
+    /// [LAW:effects-at-boundaries] The detached relay writes to the port without touching an IMK client.
+    public nonisolated func tell(_ notice: Notices.Notice) -> Told {
         switch notice {
         case .cursorArrived: tellCursorArrived()
         case .overMemoryCeiling(let overrun): tellOverMemoryCeiling(overrun)

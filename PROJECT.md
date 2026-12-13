@@ -18,7 +18,9 @@ Low Talker supplies offline Pocket TTS voices to system speech clients. Open **V
 
 **Import Voice…** adds compatible Pocket TTS English voice files (`.safetensors`) from your device. You can select several at once. The app matches their listening volume and keeps them available across updates. Enable each one in Voices when you want it to appear in the system list.
 
-**Record a voice…** shows a short passage, counts down three seconds, and records up to ten seconds of reading. You can finish early, hear a preview, replace the take or delete the voice. A new recording starts hidden from the system list. Recording again keeps its switch setting. Audio and the encoded voice stay on the device.
+**Record a voice…** shows a short passage, counts down three seconds, and records up to ten seconds of reading. You can finish early, hear a preview, replace the take or delete the voice. A new recording starts hidden from the system list. Recording again keeps its switch setting. Audio and the encoded voice stay on the device. If cleanup fails during replacement or deletion, the original recording remains available for another attempt.
+
+The provider checks both switches on each new request, including requests from a client with a saved voice identifier. In-app previews can still play hidden voices. A failed model load ends the affected requests. The next request retries in the same Audio Unit.
 
 The iOS host embeds the same provider and offers the same voice switches. The simulator and unsigned device build targets are `ios-simulator` and `ios-device`. A device distribution goes through TestFlight and then the App Store with both bundle IDs provisioned for the voice App Group.
 

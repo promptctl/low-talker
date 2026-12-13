@@ -12,8 +12,9 @@ import SpeechSynthesis
 public struct PocketSpeech: Sendable {
     private static let models = ResidentModel()
     private let installed: InstalledModel<PocketPack>
-    private let resources: URL
-    let recordings: Result<RecordedVoices, Error>
+    // [LAW:no-ambient-temporal-coupling] A temporarily unavailable shared
+    // container must not hide custom voices for the lifetime of the provider.
+    var recordings: RecordedVoices { get throws { try RecordedVoices.live() } }
 
     public init(bundle: Bundle) throws {
         guard let resources = bundle.resourceURL else {
@@ -21,8 +22,6 @@ public struct PocketSpeech: Sendable {
         }
         let root = resources.appending(path: ModelStore<PocketPack>.carriedResourceName).appending(path: PocketPack.sourceDirectory)
         installed = try ModelStore<PocketPack>(directory: root).installedModel(.english)
-        self.resources = resources
-        recordings = Result { try RecordedVoices.live() }
     }
 
     public static func inContainingApp(_ app: Bundle) throws -> Self {
@@ -32,22 +31,32 @@ public struct PocketSpeech: Sendable {
         return try Self(bundle: bundle)
     }
 
-    public func voices() throws -> [ProviderVoice] {
-        var list = Voice.catalog.map { voice in
+    // [LAW:one-source-of-truth] The system and the staged replay use the same
+    // snapshot paths, gains and default selection, independent of recordings.
+    static func presets(in installed: InstalledModel<PocketPack>) -> [ProviderVoice] {
+        Voice.catalog.map { voice in
             let path = installed.folder.appending(path: voice.embedding)
             return ProviderVoice(key: voice.name, name: voice.name.replacingOccurrences(of: "_", with: " ").capitalized,
                                  initiallyVisible: voice.name == Voice.defaultName) {
                 try VoiceConditioning(snapshot: Data(contentsOf: path, options: .mappedIfSafe), level: VoiceLevel(decibels: voice.gainDecibels))
             }
         }
-        do {
-            let store = try recordings.get()
-            list += try store.imports.voices()
-            list += try store.sources().map { store.provider(for: $0, make: encode) }
-        } catch {
+    }
+
+    public func voices() throws -> [ProviderVoice] {
+        do { return try voices(read: { try $0.sources() }) }
+        catch {
             Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("recorded_voice_catalog_unavailable code=\((error as NSError).code)")
+            return Self.presets(in: installed)
         }
-        return list
+    }
+
+    // [LAW:single-enforcer] The host and provider share catalog construction.
+    // Only the host can recover interrupted writes and show an error to the user.
+    func voices(read: (RecordedVoices) throws -> [RecordedVoice]) throws -> [ProviderVoice] {
+        let store = try recordings
+        let takes = try read(store)
+        return try Self.presets(in: installed) + store.imports.voices() + takes.map { store.provider(for: $0, make: encode) }
     }
     func encode(_ recording: VoiceRecording) async throws -> VoiceConditioning {
         try Task.checkCancellation()

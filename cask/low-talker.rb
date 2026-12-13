@@ -8,7 +8,7 @@ cask "low-talker" do
   # The offline package: the network one replaces it, and only one may be installed.
   url "https://github.com/promptctl/low-talker/releases/download/v#{version}/LowTalker-offline.pkg"
   name "LowTalker"
-  desc "Push-to-talk dictation that runs entirely on-device"
+  desc "On-device dictation and English text-to-speech voices"
   homepage "https://github.com/promptctl/low-talker"
 
   # Every release so far is a pre-release, which :github_latest never offers.
@@ -19,6 +19,7 @@ cask "low-talker" do
     end
   end
 
+  depends_on arch: :arm64
   depends_on macos: :sequoia
 
   pkg "LowTalker-offline.pkg"
@@ -36,10 +37,15 @@ cask "low-talker" do
               "/Library/Input Methods/LowTalker Input Method.app",
             ]
 
-  zap trash: "~/Library/Containers/ai.promptctl.low-talker"
+  zap trash: [
+    "~/Library/Containers/ai.promptctl.low-talker",
+    "~/Library/Group Containers/6R988MUU27.ai.promptctl.low-talker.voices",
+    "~/Library/Preferences/ai.promptctl.low-talker.voice-visibility.plist",
+  ]
 
   caveats <<~EOS
     Open LowTalker. It asks for microphone access and for its input method to be switched on,
     and then prepares the model, which takes a few minutes the first time.
+    Open Voices… in the LowTalker menu to preview voices and choose which macOS can use.
   EOS
 end

@@ -3,6 +3,7 @@ import Foundation
 @testable import SpeechProvider
 import SpeechSynthesisFakes
 import Synchronization
+import TestProbes
 import Testing
 
 @Test func originalSSMLRangesSurviveEscapesInlineTagsAndRepeatedText() throws {
@@ -23,9 +24,7 @@ import Testing
 @Test(arguments: [50, 100, 200])
 func providerMarksFirstOutputByteOfEverySentence(_ percentage: Int) async throws {
     let voice = ProviderVoice(key: "marker", name: "Marker", initiallyVisible: true) { .init(snapshot: Data()) }
-    let description = AudioComponentDescription(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
-                                                 componentManufacturer: 0x50724374, componentFlags: 0, componentFlagsMask: 0)
-    let unit = try SpeechUnit(componentDescription: description, voices: { [voice] }, selection: SystemVoiceSelection(domain: UUID().uuidString), load: { FakeSynthesizer(frames: 1) })
+    let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { [voice] }, selection: SystemVoiceSelection(domain: UUID().uuidString), load: { FakeSynthesizer(frames: 1) })
     let source = "<speak><s><prosody rate='\(percentage)%'>First.</prosody></s><s>Second!</s></speak>"
     let request = AVSpeechSynthesisProviderRequest(ssmlRepresentation: source, voice: voice.systemVoice)
     let events = Mutex<[(String, Int)]>([])

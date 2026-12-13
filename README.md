@@ -2,7 +2,7 @@
 
 # LowTalker
 
-Hold a key, speak, release, and your words appear at the cursor. LowTalker is push-to-talk dictation for macOS that runs entirely on your Mac: the speech model lives inside the app, and your audio never leaves the machine.
+Hold a key, speak, release, and your words appear at the cursor. LowTalker also offers 15 English voices for reading text aloud. Dictation and text to speech run on your Mac using models inside the app.
 
 LowTalker is in alpha. The latest build is on the [releases page](https://github.com/promptctl/low-talker/releases).
 
@@ -20,15 +20,27 @@ Where the app lets an input method read the field, the words are fitted to the t
 
 When a dictation, the model, the hotkey, the microphone, the server or a config save fails, the menu says why on a line marked with a warning sign. Click that line to copy its full text.
 
+## Read text aloud
+
+Both macOS installers built from this branch include Pocket TTS. Releases through `v0.1.0-alpha.12` only offer dictation and transcription.
+
+1. Open **Voices…** from the LowTalker menu. **Preview** plays a sample even for a hidden voice. The first preview can take a few seconds while the model loads. Choose **Stop** to cancel preparation or playback.
+2. Charles appears in the system voice list by default. Turn on **Show in system voices** for any other voices you want. The switch above the list hides all LowTalker voices and remembers your individual choices. Hiding a voice also blocks new requests from apps that saved it.
+3. Open **System Settings → Accessibility → Read & Speak** (**Spoken Content** on macOS 15). Choose a LowTalker voice and turn on **Speak selection**. Select some text and press **Option–Esc** with the default shortcut.
+
+**Record a voice…** captures up to ten seconds of reading. **Import Voice…** accepts Pocket TTS English snapshots compatible with the October 2026 model (`.safetensors`). These voices start hidden. Use the menu beside a voice to record a new take or delete a voice. A new take keeps your visibility setting.
+
+LowTalker stores recordings, encoded copies and imports on this Mac. **Delete voice** removes LowTalker's copy and leaves an original import file alone. Ordinary Homebrew uninstall keeps your data. To also move LowTalker's settings and custom voices to the Trash, use `brew uninstall --cask --zap low-talker`.
+
 ## Install
 
-You need macOS 15 or later.
+You need a Mac with Apple silicon and macOS 15 or later.
 
 1. Install it with Homebrew, `brew install --cask promptctl/tap/low-talker`, or download `LowTalker-offline.pkg` from the [latest release](https://github.com/promptctl/low-talker/releases) and open it. The package is Developer ID signed and notarized.
 2. Open LowTalker. It walks you through the two things it needs: permission to use the microphone, and switching on its input method.
 3. Wait for the first launch to finish preparing the model. The menu bar icon is an hourglass until then. macOS compiles the model for your Neural Engine once, which took 1.5 to 4.5 minutes in our measurements, and launches after that take a few seconds, until an app update or a macOS update makes it compile again.
 
-The release also offers `LowTalker-network.pkg`. It is identical except that it may accept connections, for the transcription server below. Install only one: they replace each other.
+The release also offers `LowTalker-network.pkg`. It can accept connections for the transcription server below. Speech synthesis stays local in both packages. Install only one because they replace each other.
 
 ## Private by construction
 
