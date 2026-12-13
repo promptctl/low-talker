@@ -60,6 +60,26 @@ input_method_path="/Library/Input Methods/$(basename "$input_method")"
 
 staging=$(mktemp -d "${TMPDIR:-/tmp}/lowtalker-pkg.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
+
+# [LAW:one-source-of-truth] A plain-file payload gives Installer no bundle
+# requirements. productbuild otherwise advertises both Intel and Apple silicon,
+# even when the app has only an arm64 slice. Check before replacing any files.
+minimum=$(plist "$app" LSMinimumSystemVersion)
+[[ $minimum =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || fail "invalid minimum macOS version: $minimum"
+executable=$(plist "$app" CFBundleExecutable)
+archs=$(lipo -archs "$app/Contents/MacOS/$executable")
+[[ -n $archs ]] || fail "no architectures found in $app"
+read -r -a slices <<<"$archs"
+for bundle in "$input_method" "$app/Contents/PlugIns/LowTalkerSpeech.appex"; do
+  required=$(plist "$bundle" LSMinimumSystemVersion)
+  [[ $required == "$minimum" ]] || fail "$bundle requires macOS $required, app requires $minimum"
+  executable=$(plist "$bundle" CFBundleExecutable)
+  lipo -verify_arch "${slices[@]}" "$bundle/Contents/MacOS/$executable" || fail "$bundle does not support $archs"
+done
+requirements="$staging/requirements.plist"
+jq -en --arg os "$minimum" --arg archs "$archs" '{os: [$os], arch: ($archs | split(" "))}' \
+  | plutil -convert xml1 -o "$requirements" -
+
 root="$staging/root"
 mkdir -p "$root/Applications" "$root/Library/Input Methods" "$staging/scripts"
 ditto "$app" "$root$app_path"
@@ -114,7 +134,7 @@ pkgbuild --quiet --root "$root" --component-plist "$components" --scripts "$stag
 
 pkg="$out/$(basename "$app" .app)-$variant.pkg"
 rm -f "$pkg"
-productbuild --quiet --package "$component" --sign "$identity" --timestamp "$pkg"
+productbuild --quiet --product "$requirements" --package "$component" --sign "$identity" --timestamp "$pkg"
 
 # The package as an installer will read it: signed by the identity named above, and carrying
 # both bundles at the paths the postinstall and the app expect.
