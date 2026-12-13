@@ -83,11 +83,30 @@ struct RecordedVoices: Sendable {
         return Self(root: url.appending(path: "Recordings"))
     }
 
-    func sources() throws -> [RecordedVoice] {
-        let fm = FileManager.default
-        let files: [URL]
-        do { files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) }
+    private func entries() throws -> [URL] {
+        do { return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile { return [] }
+    }
+
+    func sources() throws -> [RecordedVoice] { try sources(in: entries()) }
+
+    // [LAW:no-ambient-temporal-coupling] Only the app writes sources, on this
+    // actor. No write can still own a staging file when the app opens Voices.
+    // A provider reading concurrently must never perform this cleanup.
+    @MainActor func openLibrary() throws -> [RecordedVoice] {
+        let files = try entries()
+        for file in files {
+            let name = file.lastPathComponent
+            guard name.first == ".", UUID(uuidString: String(name.dropFirst())) != nil,
+                  try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            try FileManager.default.removeItem(at: file)
+        }
+        let takes = sources(in: files)
+        for take in takes { try prepareCache(take) }
+        return takes
+    }
+
+    private func sources(in files: [URL]) -> [RecordedVoice] {
         return files.filter { $0.pathExtension == "voice" }.compactMap { url in
             do {
                 let source = try decode(RecordedVoice.self, at: url)
@@ -139,6 +158,7 @@ struct RecordedVoices: Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let bytes = try encoder.encode(value)
+        // openLibrary can identify a source stage left by a terminated writer.
         let temp = url.deletingLastPathComponent().appending(path: "." + UUID().uuidString)
         let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }

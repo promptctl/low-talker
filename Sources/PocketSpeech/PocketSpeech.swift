@@ -44,15 +44,19 @@ public struct PocketSpeech: Sendable {
     }
 
     public func voices() throws -> [ProviderVoice] {
-        var list = Self.presets(in: installed)
-        do {
-            let store = try recordings
-            list += try store.imports.voices()
-            list += try store.sources().map { store.provider(for: $0, make: encode) }
-        } catch {
+        do { return try voices(read: { try $0.sources() }) }
+        catch {
             Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("recorded_voice_catalog_unavailable code=\((error as NSError).code)")
+            return Self.presets(in: installed)
         }
-        return list
+    }
+
+    // [LAW:single-enforcer] The host and provider share catalog construction.
+    // Only the host can recover interrupted writes and show an error to the user.
+    func voices(read: (RecordedVoices) throws -> [RecordedVoice]) throws -> [ProviderVoice] {
+        let store = try recordings
+        let takes = try read(store)
+        return try Self.presets(in: installed) + store.imports.voices() + takes.map { store.provider(for: $0, make: encode) }
     }
     func encode(_ recording: VoiceRecording) async throws -> VoiceConditioning {
         try Task.checkCancellation()

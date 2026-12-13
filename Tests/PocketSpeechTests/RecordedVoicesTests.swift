@@ -109,6 +109,34 @@ import Testing
     try library.remove(take)
 }
 
+@Test @MainActor func reopeningRecoversAnInterruptedWriteWithoutRacingProviderReads() async throws {
+    let fm = FileManager.default
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = RecordedVoices(root: root)
+    let take = try RecordedVoice(id: UUID(), name: "First", recording: VoiceRecording(samples: [0.2]))
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "PocketSynthesisTests/Fixtures/stub.safetensors")
+    let conditioning = VoiceConditioning(snapshot: try Data(contentsOf: fixture))
+    try library.publish(take, replacing: nil, conditioning: conditioning)
+    let stage = root.appending(path: "." + UUID().uuidString)
+    let unrelated = root.appending(path: ".unrelated")
+    try fm.copyItem(at: library.sourcePath(take.id), to: stage)
+    try Data([1]).write(to: unrelated)
+    try fm.removeItem(at: root.appending(path: "Encoded"))
+    let provider = RecordedVoices(root: root)
+    #expect(try provider.sources().map(\.revision) == [take.revision])
+    #expect(fm.fileExists(atPath: stage.path))
+    let reopened = RecordedVoices(root: root)
+    #expect(try reopened.openLibrary().map(\.revision) == [take.revision])
+    #expect(!fm.fileExists(atPath: stage.path))
+    #expect(fm.fileExists(atPath: unrelated.path))
+    _ = try await provider.conditioning(take) { _ in conditioning }
+    _ = try await provider.conditioning(take) { _ in Issue.record("Lost the regenerated cache after reopening"); return conditioning }
+    try reopened.remove(take)
+    #expect(try provider.sources().isEmpty)
+}
+
 @Test @MainActor func deletionResumesIfOnlyTheSourceRemains() throws {
     let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

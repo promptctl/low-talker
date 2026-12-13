@@ -281,12 +281,20 @@ public struct VoicesView: View {
         do {
             showSystemVoices = try preference.isEnabled()
             let library = try load()
-            let voices = try library.voices()
+            let voices: [ProviderVoice]
+            let problem: String?
+            do {
+                voices = try library.voices(read: { try $0.openLibrary() })
+                problem = nil
+            } catch {
+                voices = try library.voices()
+                problem = "Couldn’t refresh custom voices. " + error.localizedDescription
+            }
             enabled = try preference.selected(default: ProviderVoice.defaultIdentifier(in: voices))
             self.library = library
             self.voices = voices
-            error = nil
-            return true
+            error = problem
+            return problem == nil
         } catch {
             self.error = "Couldn’t load voices. " + error.localizedDescription
             return false
