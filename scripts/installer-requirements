@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Emit productbuild's platform requirements for an app and its input method."""
+import plistlib
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def requirements(bundle):
+    contents = bundle / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    minimum = info["LSMinimumSystemVersion"]
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+){1,2}", minimum):
+        sys.exit(f"{bundle} has an invalid minimum macOS version {minimum!r}")
+    binary = contents / "MacOS" / info["CFBundleExecutable"]
+    archs = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+    if not archs:
+        sys.exit(f"No architectures found in {binary}")
+    return minimum, archs
+
+
+# [LAW:one-source-of-truth] The app determines which Macs Installer admits.
+# Both helpers must run on every one of those Macs, even for a universal app.
+app, input_method = map(Path, sys.argv[1:])
+minimum, archs = requirements(app)
+for helper in (input_method, app / "Contents/PlugIns/LowTalkerSpeech.appex"):
+    required, supported = requirements(helper)
+    if required != minimum:
+        sys.exit(f"{helper} requires macOS {required}, app requires {minimum}")
+    missing = set(archs).difference(supported)
+    if missing:
+        sys.exit(f"{helper} does not support {', '.join(sorted(missing))}")
+
+plistlib.dump({"os": [minimum], "arch": archs}, sys.stdout.buffer)
