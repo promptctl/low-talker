@@ -25,7 +25,8 @@ struct PocketReplayTests {
         let listener = try await ParakeetTranscriber(models.installedModel(.parakeet(.tdtV3)), turns: EngineTurns())
         let sentences = ["Hello world.", "The sun is shining."]
         var voices: [(String, VoiceConditioning)] = []
-        for voice in Voice.catalog { voices.append((voice.name, try await synth.conditioning(for: voice))) }
+        let presets = PocketSpeech.presets(in: installed)
+        for voice in presets { voices.append((voice.name, try await voice.load())) }
         let temp = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         // Exercise a real import on a clean runner without anyone's voice files.
@@ -62,7 +63,7 @@ struct PocketReplayTests {
                 print("pocket-replay voice=\(name) samples=\(pcm.count) matched=\(matched)")
             }
         }
-        try await readParagraph(synth, preset: preset)
+        try await readParagraph(synth, presets: presets)
         if let report = environment["POCKET_REPLAY_REPORT"], matches == voices.count * sentences.count {
             try "Matched \(matches) utterances across \(voices.count) voices.\n".write(toFile: report, atomically: true, encoding: .utf8)
         }
@@ -70,15 +71,13 @@ struct PocketReplayTests {
 
     // [LAW:behavior-not-structure] Pull speech as a macOS client would, across
     // many render buffers, and require a marker for every spoken sentence.
-    private func readParagraph(_ synth: PocketSynthesizer, preset: Voice) async throws {
-        let voice = ProviderVoice(key: preset.name, name: preset.name, initiallyVisible: true) {
-            try await synth.conditioning(for: preset)
-        }
-        let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { [voice] },
+    private func readParagraph(_ synth: PocketSynthesizer, presets: [ProviderVoice]) async throws {
+        let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { presets },
                                   selection: .init(domain: UUID().uuidString, changed: {}), load: { synth })
         try unit.allocateRenderResources()
         defer { unit.cancelSpeechRequest(); unit.deallocateRenderResources() }
         let selected = try #require(unit.speechVoices.first)
+        try #require(selected.name.lowercased() == Voice.defaultName)
         let offsets = Mutex<[Int]>([])
         unit.speechSynthesisOutputMetadataBlock = { markers, _ in
             offsets.withLock { $0.append(contentsOf: markers.map(\.byteSampleOffset)) }
@@ -87,21 +86,28 @@ struct PocketReplayTests {
                          "I opened my book and found the note you left inside.", "It was a pleasure to see you again."]
         let ssml = "<speak>" + sentences.map { "<s>\($0)</s>" }.joined() + "</speak>"
         unit.synthesizeSpeechRequest(.init(ssmlRepresentation: ssml, voice: selected))
-        var count = 0
-        while count < 120 * SpeechFrame.sampleRate {
-            let result = await OfflinePull.read(unit, count: 1024, at: Double(count))
+        var pcm = [Float]()
+        while pcm.count < 120 * SpeechFrame.sampleRate {
+            let result = await OfflinePull.read(unit, count: 1024, at: Double(pcm.count))
             try #require(result.status == noErr && (result.complete || !result.pcm.isEmpty))
             let finite = result.pcm.allSatisfy(\.isFinite)
             try #require(finite)
-            count += result.pcm.count
+            pcm += result.pcm
             if result.complete { break }
         }
-        try #require(count > SpeechFrame.sampleRate && count < 120 * SpeechFrame.sampleRate)
+        try #require(pcm.count > SpeechFrame.sampleRate && pcm.count < 120 * SpeechFrame.sampleRate)
         let markers = offsets.withLock { $0 }
         try #require(markers.count == sentences.count && markers.first == 0)
-        try #require(zip(markers, markers.dropFirst()).allSatisfy { $0 < $1 })
-        try #require(markers.allSatisfy { $0 < count * MemoryLayout<Float>.size })
-        print("pocket-replay paragraph samples=\(count) markers=\(markers)")
+        let stride = MemoryLayout<Float>.stride
+        try #require(markers.allSatisfy { $0.isMultiple(of: stride) })
+        let boundaries = markers.map { $0 / stride } + [pcm.count]
+        for (start, end) in zip(boundaries, boundaries.dropFirst()) {
+            try #require(start >= 0 && start < end && end <= pcm.count)
+            // Reject a silent render even when it reports the right byte counts.
+            let audible = pcm[start..<end].contains { abs($0) > 0.001 }
+            try #require(audible, "Silent sentence starting at sample \(start)")
+        }
+        print("pocket-replay paragraph samples=\(pcm.count) markers=\(markers)")
     }
 
     private func fixtureRecording() throws -> VoiceRecording {

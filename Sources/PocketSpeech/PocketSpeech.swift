@@ -12,8 +12,9 @@ import SpeechSynthesis
 public struct PocketSpeech: Sendable {
     private static let models = ResidentModel()
     private let installed: InstalledModel<PocketPack>
-    private let resources: URL
-    let recordings: Result<RecordedVoices, Error>
+    // [LAW:no-ambient-temporal-coupling] A temporarily unavailable shared
+    // container must not hide custom voices for the lifetime of the provider.
+    var recordings: RecordedVoices { get throws { try RecordedVoices.live() } }
 
     public init(bundle: Bundle) throws {
         guard let resources = bundle.resourceURL else {
@@ -21,8 +22,6 @@ public struct PocketSpeech: Sendable {
         }
         let root = resources.appending(path: ModelStore<PocketPack>.carriedResourceName).appending(path: PocketPack.sourceDirectory)
         installed = try ModelStore<PocketPack>(directory: root).installedModel(.english)
-        self.resources = resources
-        recordings = Result { try RecordedVoices.live() }
     }
 
     public static func inContainingApp(_ app: Bundle) throws -> Self {
@@ -32,16 +31,22 @@ public struct PocketSpeech: Sendable {
         return try Self(bundle: bundle)
     }
 
-    public func voices() throws -> [ProviderVoice] {
-        var list = Voice.catalog.map { voice in
+    // [LAW:one-source-of-truth] The system and the staged replay use the same
+    // snapshot paths, gains and default selection, independent of recordings.
+    static func presets(in installed: InstalledModel<PocketPack>) -> [ProviderVoice] {
+        Voice.catalog.map { voice in
             let path = installed.folder.appending(path: voice.embedding)
             return ProviderVoice(key: voice.name, name: voice.name.replacingOccurrences(of: "_", with: " ").capitalized,
                                  initiallyVisible: voice.name == Voice.defaultName) {
                 try VoiceConditioning(snapshot: Data(contentsOf: path, options: .mappedIfSafe), level: VoiceLevel(decibels: voice.gainDecibels))
             }
         }
+    }
+
+    public func voices() throws -> [ProviderVoice] {
+        var list = Self.presets(in: installed)
         do {
-            let store = try recordings.get()
+            let store = try recordings
             list += try store.imports.voices()
             list += try store.sources().map { store.provider(for: $0, make: encode) }
         } catch {

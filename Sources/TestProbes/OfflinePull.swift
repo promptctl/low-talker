@@ -1,13 +1,18 @@
 import AudioToolbox
+import Identity
 
 /// A speech host pulls on an audio thread. Waiting on a Swift cooperative
 /// worker can starve the async synthesizer when a runner has only three cores.
 public struct OfflinePull: Sendable {
     // [LAW:one-source-of-truth] The replay and the fast tests host the same
-    // speech component (LtSp, PrCt) without registering it with macOS.
+    // speech component without registering it with macOS.
     public static var speechComponent: AudioComponentDescription {
-        .init(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: 0x4c745370,
-              componentManufacturer: 0x50724374, componentFlags: 0, componentFlagsMask: 0)
+        func code(_ name: String) -> FourCharCode {
+            precondition(name.utf8.count == 4)
+            return name.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
+        }
+        return .init(componentType: kAudioUnitType_SpeechSynthesizer, componentSubType: code(AppIdentity.speechComponentSubtype),
+                     componentManufacturer: code(AppIdentity.speechComponentManufacturer), componentFlags: 0, componentFlagsMask: 0)
     }
 
     public let status: OSStatus

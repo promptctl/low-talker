@@ -100,6 +100,11 @@ import Testing
     #expect(flags.contains(.offlineUnitRenderAction_Complete))
 }
 
+private func speak(_ saved: AVSpeechSynthesisProviderVoice, on unit: SpeechUnit) async -> OfflinePull {
+    unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello.</speak>", voice: saved))
+    return await OfflinePull.read(unit, count: 4096)
+}
+
 @Test func aRetainedVoiceRespectsBothSwitchesBeforeReadingItsSnapshot() async throws {
     let domain = "lowtalker-test-" + UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
@@ -113,20 +118,16 @@ import Testing
     try unit.allocateRenderResources()
     defer { unit.deallocateRenderResources() }
     let saved = try #require(unit.speechVoices.first)
-    func speak() async -> OfflinePull {
-        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello.</speak>", voice: saved))
-        return await OfflinePull.read(unit, count: 4096)
-    }
     try selection.set(voice.identifier, visible: false, default: voice.identifier)
-    let hidden = await speak()
+    let hidden = await speak(saved, on: unit)
     #expect(hidden.status == noErr && hidden.complete && hidden.pcm.isEmpty)
     try selection.set(voice.identifier, visible: true, default: voice.identifier)
     try selection.setEnabled(false)
-    let disabled = await speak()
+    let disabled = await speak(saved, on: unit)
     #expect(disabled.status == noErr && disabled.complete && disabled.pcm.isEmpty)
     #expect(reads.withLock { $0 } == 0)
     try selection.setEnabled(true)
-    let restored = await speak()
+    let restored = await speak(saved, on: unit)
     #expect(restored.status == noErr && restored.complete && restored.pcm.count == SpeechFrame.sampleCount)
     #expect(reads.withLock { $0 } == 1)
 }
@@ -142,18 +143,23 @@ import Testing
     try unit.allocateRenderResources()
     defer { unit.deallocateRenderResources() }
     let saved = try #require(unit.speechVoices.first)
-    func speak() async -> OfflinePull {
-        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello.</speak>", voice: saved))
-        return await OfflinePull.read(unit, count: 4096)
-    }
-    let failed = await speak()
+    let failed = await speak(saved, on: unit)
     #expect(failed.status == noErr && failed.complete && failed.pcm.isEmpty)
     available.withLock { $0 = true }
     for _ in 0..<2 {
-        let recovered = await speak()
+        let recovered = await speak(saved, on: unit)
         #expect(recovered.status == noErr && recovered.complete && recovered.pcm.count == SpeechFrame.sampleCount)
     }
     #expect(successes.withLock { $0 } == 1)
+}
+
+private extension PreparedSynthesizer {
+    // [LAW:no-ambient-temporal-coupling] Run on the loader's actor. A second
+    // caller can enter only when the first has suspended waiting for its model.
+    func request(entered: Gate) async throws -> any Synthesizer {
+        entered.open()
+        return try await get()
+    }
 }
 
 @Test func cancellingOneRequestLeavesTheSharedColdLoadRunning() async throws {
@@ -164,9 +170,12 @@ import Testing
         try Task.checkCancellation()
         return FakeSynthesizer()
     }
-    let first = Task { try await prepared.get() }
-    let second = Task { try await prepared.get() }
     await loading.changed.settled { loading.waiting == 1 }
+    let started = Gate(), joined = Gate()
+    let first = Task { try await prepared.request(entered: started) }
+    await started.wait()
+    let second = Task { try await prepared.request(entered: joined) }
+    await joined.wait()
     first.cancel()
     await #expect(throws: CancellationError.self) { _ = try await first.value }
     #expect(loading.waiting == 1)

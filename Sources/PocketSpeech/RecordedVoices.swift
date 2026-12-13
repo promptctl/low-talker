@@ -127,13 +127,7 @@ struct RecordedVoices: Sendable {
         let result = try await make(voice.recording())
         try Task.checkCancellation()
         guard try decode(RecordedVoice.self, at: sourcePath(voice.id)).revision == voice.revision else { throw VoiceLibraryError.changed }
-        do {
-            // Only the app creates revision directories. A synthesis completing
-            // after deletion cannot recreate them and resurrect a voice.
-            try writeCache(result, to: file)
-        } catch {
-            Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_write_failed code=\((error as NSError).code)")
-        }
+        cache(result, for: voice)
         return result
     }
 
@@ -155,8 +149,15 @@ struct RecordedVoices: Sendable {
         guard rename(temp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
-    private func writeCache(_ result: VoiceConditioning, to url: URL) throws {
-        try write(CachedRecording(bytes: result.snapshot, level: result.level), to: url)
+    // [LAW:single-enforcer] Only the app creates revision directories. A late
+    // synthesis cannot resurrect a deleted take. Cache misses are recoverable.
+    private func cache(_ result: VoiceConditioning, for voice: RecordedVoice) {
+        do { try write(CachedRecording(bytes: result.snapshot, level: result.level), to: cacheFile(voice)) }
+        catch { Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_write_failed code=\((error as NSError).code)") }
+    }
+
+    @MainActor private func prepareCache(_ voice: RecordedVoice) throws {
+        try FileManager.default.createDirectory(at: cacheDirectory(voice), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
 
     // [LAW:one-source-of-truth] The source is the user's handle for retrying
@@ -166,30 +167,34 @@ struct RecordedVoices: Sendable {
         catch let error as CocoaError where error.code == .fileNoSuchFile { }
     }
 
-    @MainActor func publish(_ voice: RecordedVoice, replacing previous: RecordedVoice?, conditioning: VoiceConditioning) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let source = sourcePath(voice.id)
+    @MainActor private func change(_ id: UUID, replacing previous: RecordedVoice?, commit: (URL) throws -> Void) throws {
+        let source = sourcePath(id)
         if let previous {
-            guard previous.id == voice.id, try decode(RecordedVoice.self, at: source).revision == previous.revision else { throw VoiceLibraryError.changed }
-            try retireCaches(voice.id)
-        } else if fm.fileExists(atPath: source.path) { throw VoiceLibraryError.changed }
-        let folder = cacheDirectory(voice)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        do {
-            try writeCache(conditioning, to: cacheFile(voice))
-            try write(voice, to: source)
-        } catch {
-            do { try retireCaches(voice.id) }
-            catch { Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_rollback_failed code=\((error as NSError).code)") }
+            guard previous.id == id, try decode(RecordedVoice.self, at: source).revision == previous.revision else { throw VoiceLibraryError.changed }
+            try retireCaches(id)
+        } else if FileManager.default.fileExists(atPath: source.path) { throw VoiceLibraryError.changed }
+        do { try commit(source) }
+        catch {
+            // The atomic source update failed. Restore the surviving take's
+            // ability to retain its next encoding, even after a failed delete.
+            if let previous {
+                do { try prepareCache(previous) }
+                catch { Logger(subsystem: "ai.promptctl.low-talker", category: "voices").error("voice_cache_restore_failed code=\((error as NSError).code)") }
+            }
             throw error
         }
     }
 
+    @MainActor func publish(_ voice: RecordedVoice, replacing previous: RecordedVoice?, conditioning: VoiceConditioning) throws {
+        try change(voice.id, replacing: previous) { source in
+            try prepareCache(voice)
+            try write(voice, to: source)
+        }
+        // The source must be visible before a derived copy can be left behind.
+        cache(conditioning, for: voice)
+    }
+
     @MainActor func remove(_ voice: RecordedVoice) throws {
-        let url = sourcePath(voice.id)
-        guard try decode(RecordedVoice.self, at: url).revision == voice.revision else { throw VoiceLibraryError.changed }
-        try retireCaches(voice.id)
-        try FileManager.default.removeItem(at: url)
+        try change(voice.id, replacing: voice) { try FileManager.default.removeItem(at: $0) }
     }
 }

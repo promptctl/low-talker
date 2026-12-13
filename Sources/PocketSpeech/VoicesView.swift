@@ -12,29 +12,36 @@ import QuickLook
 
 /// App-only playback. A voice can be auditioned while it is hidden from the OS.
 @MainActor final class Audition: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    struct Preview {
-        let identifier: String
-        var preparing = true
+    // [LAW:types-are-the-program] Stop owns either the preparation task or
+    // the audio player. A completed task has no place in a playing preview.
+    private enum Playback {
+        case preparing(String, Task<Void, Never>)
+        case playing(String, AVAudioPlayer, (Error) -> Void)
     }
-    @Published private(set) var preview: Preview?
-    private var player: AVAudioPlayer?
-    private var task: Task<Void, Never>?
-    private var playbackError: ((Error) -> Void)?
+    @Published private var playback: Playback?
+
+    var preview: (identifier: String, preparing: Bool)? {
+        switch playback {
+        case .preparing(let id, _): (id, true)
+        case .playing(let id, _, _): (id, false)
+        case nil: nil
+        }
+    }
 
     func stop() {
-        task?.cancel()
-        task = nil
-        player?.delegate = nil
-        player?.stop()
-        player = nil
-        playbackError = nil
-        preview = nil
+        switch playback {
+        case .preparing(_, let task): task.cancel()
+        case .playing(_, let player, _):
+            player.delegate = nil
+            player.stop()
+        case nil: return
+        }
+        playback = nil
     }
 
     func play(_ voice: ProviderVoice, load: @escaping @Sendable () async throws -> any Synthesizer, onError: @escaping (Error) -> Void) {
         stop()
-        preview = Preview(identifier: voice.identifier)
-        task = Task {
+        let task = Task {
             do {
                 try Task.checkCancellation()
                 let synth = try await load()
@@ -55,17 +62,16 @@ import QuickLook
                 append(UInt32(SpeechFrame.sampleRate)); append(UInt32(SpeechFrame.sampleRate * 2))
                 append(UInt16(2)); append(UInt16(16)); wav.append(Data("data".utf8)); append(UInt32(pcm.count)); wav.append(pcm)
                 let player = try AVAudioPlayer(data: wav)
-                self.player = player
-                playbackError = onError
                 player.delegate = self
                 guard player.play() else { throw CocoaError(.fileReadUnknown) }
-                preview?.preparing = false
+                playback = .playing(voice.identifier, player, onError)
             } catch {
                 guard !Task.isCancelled else { return }
                 stop()
                 onError(error)
             }
         }
+        playback = .preparing(voice.identifier, task)
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -80,10 +86,9 @@ import QuickLook
     // must never stop the one the user has since started.
     private nonisolated func finished(_ id: ObjectIdentifier, error: Error?) {
         Task { @MainActor [weak self] in
-            guard let self, let player, ObjectIdentifier(player) == id else { return }
-            let report = playbackError
+            guard let self, case .playing(_, let player, let report) = playback, ObjectIdentifier(player) == id else { return }
             stop()
-            if let error { report?(error) }
+            if let error { report(error) }
         }
     }
 }
@@ -204,8 +209,14 @@ public struct VoicesView: View {
         .sheet(item: $recording) { choice in
             if let library {
                 RecordVoiceView(library: library, choice: choice) { made in
-                    reload()
-                    preview(made, library: library)
+                    // [LAW:no-silent-failure] A failed refresh must stay visible.
+                    // Start playback only when its row can offer Stop.
+                    guard reload() else { return }
+                    guard let saved = voices.first(where: { $0.identifier == made.identifier }) else {
+                        error = "The recording was saved but could not be loaded. Reopen Voices to try again."
+                        return
+                    }
+                    preview(saved, library: library)
                 }
             }
         }
@@ -226,7 +237,7 @@ public struct VoicesView: View {
 
     private func edit(_ id: UUID) {
         do {
-            guard let library, let previous = try library.recordings.get().sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
+            guard let library, let previous = try library.recordings.sources().first(where: { $0.id == id }) else { throw VoiceLibraryError.changed }
             audition.stop()
             recording = RecordingChoice(previous: previous)
         } catch { self.error = error.localizedDescription }
@@ -238,7 +249,7 @@ public struct VoicesView: View {
         for file in files {
             importing = file.lastPathComponent
             do {
-                let store = try library.recordings.get().imports
+                let store = try library.recordings.imports
                 _ = try await store.add(file) { voice in
                     try await voice.calibrated(using: library.synthesizer())
                 }
@@ -252,7 +263,7 @@ public struct VoicesView: View {
     private func remove(_ voice: ProviderVoice) {
         do {
             guard let library else { throw VoiceLibraryError.unavailable }
-            let store = try library.recordings.get()
+            let store = try library.recordings
             audition.stop()
             switch voice.origin {
             case .preset: return
@@ -266,7 +277,7 @@ public struct VoicesView: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func reload() {
+    @discardableResult private func reload() -> Bool {
         do {
             showSystemVoices = try preference.isEnabled()
             let library = try load()
@@ -275,6 +286,10 @@ public struct VoicesView: View {
             self.library = library
             self.voices = voices
             error = nil
-        } catch { self.error = "Couldn’t load voices. " + error.localizedDescription }
+            return true
+        } catch {
+            self.error = "Couldn’t load voices. " + error.localizedDescription
+            return false
+        }
     }
 }
