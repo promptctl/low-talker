@@ -8,18 +8,20 @@ import SpeechSynthesis
 /// Count quiet samples already rendered so a section starts after a perceptible
 /// pause without doubling the model's own pause. [LAW:one-source-of-truth]
 struct SectionPause {
-    private var quiet = 0
+    // No previous audio means no lead-in, even if the selection starts at a heading.
+    private var quiet: Int?
 
     mutating func observe(_ samples: [Float]) {
         if let last = samples.lastIndex(where: { abs($0) > 0.003 }) {
             quiet = samples.count - last - 1
         } else {
-            quiet += samples.count
+            quiet = (quiet ?? 0) + samples.count
         }
     }
 
     func missingSamples(rate: Double) -> Int {
-        max(0, Int(Double(SpeechFrame.sampleRate) * 0.25 / rate) - quiet)
+        guard let quiet else { return 0 }
+        return max(0, Int(Double(SpeechFrame.sampleRate) * 0.25 / rate) - quiet)
     }
 }
 
@@ -114,6 +116,9 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
     }
 
     public override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
+        #if os(macOS)
+        let receivedAt = Date.now
+        #endif
         let markers = RequestMarkers(request: request, send: speechSynthesisOutputMetadataBlock)
         let source = request.ssmlRepresentation
         let identifier = request.voice.identifier
@@ -132,14 +137,14 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                 }
                 do {
                     try Task.checkCancellation()
+                    #if os(macOS)
+                    let capture = SpeechTextLog().capture(input: source, receivedAt: receivedAt,
+                        write: SpeechTextLog.writer(request: requestID, logger: log))
+                    #endif
                     let utterance = try Utterance(ssml: source)
                     length = utterance.parts.reduce(0) { $0 + $1.text.utf16.count }
                     rate = utterance.parts.first?.prosody.rate ?? 1
                     guard let voice = try availableVoices().first(where: { $0.identifier == identifier }) else { throw ProviderError.unknownVoice }
-                    #if os(macOS)
-                    let capture = SpeechTextLog().capture(input: utterance.input,
-                        write: SpeechTextLog.writer(request: requestID, logger: log))
-                    #endif
                     let model = try await synthesizer.get()
                     try Task.checkCancellation()
                     let conditioning = try await voice.load()
@@ -162,10 +167,10 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                             }
                         }
                     }
-                    for (index, part) in utterance.parts.enumerated() {
-                        if part.section && index > 0 {
+                    for part in utterance.parts {
+                        if part.heading != nil {
                             let padding = metrics.withLock { $0.pause.missingSamples(rate: part.prosody.rate) }
-                            if padding > 0 { try await emit(Array(repeating: 0, count: padding)) }
+                            try await emit(Array(repeating: 0, count: padding))
                         }
                         if let range = part.sentence { metrics.withLock { $0.pending = range } }
                         let stretch = OSAllocatedUnfairLock(initialState: SpeechRate(part.prosody.rate))

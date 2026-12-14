@@ -34,9 +34,9 @@ LowTalker stores recordings, encoded copies and imports on this Mac. **Delete vo
 
 ### Diagnose a pause on macOS
 
-Open **Voices… → Log speech text…** and choose **Start logging**. Reproduce the pause, then choose **Stop logging speech text**. Capture stops automatically after ten minutes. While active, this puts text sent to LowTalker voices by **any app** into the Mac’s system log. Choose a non-sensitive example and review the text before sharing it. Stopping leaves existing entries in the log.
+Open **Voices… → Log speech text…** and choose **Start logging**. Reproduce the pause, then choose **Stop logging speech text**. Capture stops automatically after ten minutes. While active, this puts speech requests from **any app** using a LowTalker voice into the Mac’s system log. Requests can include private text, markup and links. Choose a non-sensitive example and review the text before sharing it. Stopping leaves existing entries in the log.
 
-To see the text received from macOS and the phrases sent to the model, run this in Terminal. Match the request IDs to compare the `input` and `model` entries.
+Run this in Terminal to compare the original speech markup from macOS (`input`) with the phrases sent to the model (`model`). Each request gets its own ID. Long entries are split into numbered pieces starting at zero.
 
 ```sh
 /usr/bin/log show --last 10m --info --style compact --predicate 'subsystem == "ai.promptctl.low-talker" AND category == "system-speech" AND eventMessage BEGINSWITH "speech_text "'

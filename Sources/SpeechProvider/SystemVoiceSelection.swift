@@ -2,6 +2,26 @@ import AVFAudio
 import Foundation
 import Identity
 
+/// [LAW:one-source-of-truth] The host and extension share a user domain
+/// across processes. Synchronize before reading and after a batch of writes.
+struct VoicePreferences: Sendable {
+    let domain: String
+
+    func synchronize() throws {
+        guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    func value(_ key: String) -> CFPropertyList? {
+        CFPreferencesCopyValue(key as CFString, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+    }
+
+    func set(_ key: String, _ value: CFPropertyList?) {
+        CFPreferencesSetValue(key as CFString, value, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+    }
+}
+
 /// The host is the only writer. The extension reads a fresh selection whenever the OS asks.
 public struct SystemVoiceSelection: Sendable {
     private struct Settings: Codable, Equatable {
@@ -13,7 +33,7 @@ public struct SystemVoiceSelection: Sendable {
         }
     }
 
-    private let domain: String
+    private let preferences: VoicePreferences
     private let sharedFile: @Sendable () throws -> URL?
     private let changed: @Sendable () -> Void
     private let key = "visibleSystemVoiceIdentifiers"
@@ -35,15 +55,9 @@ public struct SystemVoiceSelection: Sendable {
     }
 
     init(domain: String, sharedFile: @escaping @Sendable () throws -> URL?, changed: @escaping @Sendable () -> Void) {
-        self.domain = domain
+        self.preferences = VoicePreferences(domain: domain)
         self.sharedFile = sharedFile
         self.changed = changed
-    }
-
-    private func synchronise() throws {
-        guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
     }
 
     private func read(_ file: URL?) throws -> Settings {
@@ -53,13 +67,13 @@ public struct SystemVoiceSelection: Sendable {
         }
         // macOS shares this domain directly. On iOS the host carries earlier preferences
         // into the shared file on its first edit, including an explicitly empty list.
-        try synchronise()
+        try preferences.synchronize()
         var settings = Settings(enabled: true)
-        if let stored = CFPreferencesCopyValue(enabledKey as CFString, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) {
+        if let stored = preferences.value(enabledKey) {
             guard CFGetTypeID(stored) == CFBooleanGetTypeID(), let enabled = stored as? Bool else { throw CocoaError(.propertyListReadCorrupt) }
             settings.enabled = enabled
         }
-        if let stored = CFPreferencesCopyValue(key as CFString, domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) {
+        if let stored = preferences.value(key) {
             guard let names = stored as? [String] else { throw CocoaError(.propertyListReadCorrupt) }
             settings.identifiers = Set(names)
         }
@@ -78,14 +92,12 @@ public struct SystemVoiceSelection: Sendable {
                 try data.write(to: file, options: .atomic)
             } else {
                 if settings.enabled != original.enabled {
-                    CFPreferencesSetValue(enabledKey as CFString, settings.enabled ? kCFBooleanTrue : kCFBooleanFalse,
-                                          domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                    preferences.set(enabledKey, settings.enabled ? kCFBooleanTrue : kCFBooleanFalse)
                 }
                 if let ids = settings.identifiers, ids != original.identifiers {
-                    CFPreferencesSetValue(key as CFString, ids.sorted() as CFArray,
-                                          domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                    preferences.set(key, ids.sorted() as CFArray)
                 }
-                try synchronise()
+                try preferences.synchronize()
             }
             return true
         }

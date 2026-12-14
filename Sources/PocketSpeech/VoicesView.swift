@@ -106,7 +106,7 @@ public struct VoicesView: View {
     @State private var importing: String?
     #if os(iOS)
     @State private var credits: URL?
-    #else
+    #elseif os(macOS)
     @State private var loggingUntil: Date?
     @State private var confirmLogging = false
     #endif
@@ -202,7 +202,7 @@ public struct VoicesView: View {
                         }
                     }
                     Spacer()
-                    TimelineView(.explicit([Date.now, loggingUntil ?? .distantFuture])) { context in
+                    TimelineView(.explicit([Date.now, loggingUntil].compactMap { $0 })) { context in
                         if let loggingUntil, context.date < loggingUntil {
                             Button("Stop logging speech text") { setLogging(false) }
                         } else {
@@ -210,12 +210,15 @@ public struct VoicesView: View {
                         }
                     }
                 }
-                .onAppear { loggingUntil = SpeechTextLog().deadline() }
+                .onAppear {
+                    do { loggingUntil = try SpeechTextLog().deadline() }
+                    catch { self.error = error.localizedDescription }
+                }
                 .alert("Log speech text for 10 minutes?", isPresented: $confirmLogging) {
                     Button("Start logging") { setLogging(true) }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Text sent to LowTalker voices from any app, including private content, will be readable in this Mac’s system log. Stopping logging leaves existing entries in the log.")
+                    Text("Speech requests from any app, including private text, markup and links, will be readable in this Mac’s system log. Stopping leaves existing entries in the log.")
                 }
                 #elseif os(iOS)
                 Button("Voice credits and licenses") {

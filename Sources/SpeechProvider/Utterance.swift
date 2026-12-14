@@ -9,21 +9,18 @@ struct Utterance {
         var text: String
         let prosody: Prosody
         var sentence: NSRange?
-        var section = false
+        var heading: SpeechLayout.Heading?
         var endsSentence = false
 
         var modelText: String {
             var words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 .replacing(#/ (?=[.,!?;:])/#, with: "")
-            if sentence != nil, let first = words.first {
-                words.replaceSubrange(words.startIndex...words.startIndex, with: first.uppercased())
-            }
+            if heading == .numbered { words = "Section " + words }
             if endsSentence, let last = words.last, last.isLetter || last.isNumber { words.append(".") }
             return words
         }
     }
     let parts: [Part]
-    let input: String
 
     /// Expat reports lexical UTF-8 spans even for an entity or a normalized
     /// newline. Apple highlights UTF-16 offsets into the original SSML.
@@ -59,8 +56,8 @@ struct Utterance {
         }
         let status = bytes.withUnsafeBytes { XML_Parse(parser, $0.bindMemory(to: CChar.self).baseAddress, Int32($0.count), 1) }
         guard status == XML_STATUS_OK, reader.speak else { throw ProviderError.invalidSSML }
-        input = reader.runs.map(\.text).joined()
-        parts = Self.sentences(reader.runs, layout: SpeechLayout(input, headingStarts: reader.headingStarts))
+        let input = reader.runs.map(\.text).joined()
+        parts = try Self.sentences(reader.runs, layout: SpeechLayout(input, headingStarts: reader.headingStarts))
     }
 
     private struct Run {
@@ -91,8 +88,11 @@ struct Utterance {
                     let source = run.original(local)
                     original = original.map { NSUnionRange($0, source) } ?? source
                     let spoken = content.substring(with: segment)
-                    if parts.count > index && parts.last?.prosody == run.prosody { parts[parts.count - 1].text += spoken }
-                    else { parts.append(Part(text: spoken, prosody: run.prosody)) }
+                    // [LAW:types-are-the-program] Whitespace between runs belongs
+                    // to a phrase and cannot have an audible rate of its own.
+                    if parts.count > index && (parts.last?.prosody == run.prosody || spoken.allSatisfy(\.isWhitespace)) {
+                        parts[parts.count - 1].text += spoken
+                    } else { parts.append(Part(text: spoken, prosody: run.prosody)) }
                 }
                 if NSMaxRange(extent) > NSMaxRange(sentence) { break }
                 runStart = NSMaxRange(extent)
@@ -101,10 +101,7 @@ struct Utterance {
             if let original {
                 parts[index].sentence = original
                 parts[parts.count - 1].endsSentence = true
-                if layout.sections.contains(sentence.location) {
-                    parts[index].section = true
-                    parts[index].text = "Section " + parts[index].text
-                }
+                parts[index].heading = layout.heading(at: sentence)
             }
         }
         return parts
@@ -158,7 +155,7 @@ struct Utterance {
             let start = Int(XML_GetCurrentByteIndex(parser)), end = start + Int(XML_GetCurrentByteCount(parser))
             let source = NSRange(location: offsets[start], length: offsets[end] - offsets[start])
             if boundary && !runs.isEmpty {
-                runs.append(Run(text: "\u{2029}", prosody: prosody, source: NSRange(location: start, length: 0)))
+                runs.append(Run(text: "\u{2029}", prosody: prosody, source: NSRange(location: source.location, length: 0)))
                 position += 1
             }
             boundary = false
