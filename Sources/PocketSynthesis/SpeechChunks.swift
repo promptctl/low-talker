@@ -1,5 +1,4 @@
 import Foundation
-import NaturalLanguage
 
 struct SpeechChunk {
     let range: NSRange
@@ -11,68 +10,53 @@ struct SpeechChunk {
 
 }
 
-/// Only tokenize the chunk the synthesizer is about to speak. Stop looking
-/// ahead when the normalized sentence reaches the model’s token budget.
+/// Tokenize one piece of the supplied phrase at a time. Each range identifies
+/// a new model generation to the audio joiner, including mid-sentence splits.
 struct SpeechChunks {
     private let text: String
-    private var sentences: IndexingIterator<[Range<String.Index>]>
-    private var remainder: Range<String.Index>?
+    private var cursor: String.Index
 
     init(_ text: String) {
         self.text = text
-        let tokenizer = NLTokenizer(unit: .sentence)
-        tokenizer.string = text
-        sentences = tokenizer.tokens(for: text.startIndex..<text.endIndex).makeIterator()
+        cursor = text.startIndex
     }
 
+    // [LAW:single-enforcer] The speech provider owns sentence boundaries.
+    // A model capacity limit never adds a full stop or capitalizes a continuation.
     mutating func next(encode: (String) -> [Int]) -> SpeechChunk? {
         let scalars = text.unicodeScalars
-        while let span = remainder ?? sentences.next() {
-            remainder = nil
-            guard let start = scalars[span].firstIndex(where: { !$0.properties.isWhitespace }) else { continue }
-            var end = start
-            var best = start, split: String.Index?
-            var bestTokens: [Int] = [], splitTokens: [Int] = []
-            var normalized = ""
-            while end < span.upperBound {
-                let scalar = scalars[end]
-                if scalar.properties.isWhitespace {
-                    // Keep the source offset, but visit a long run of layout
-                    // whitespace only once, regardless of how many tokens fit.
-                    split = best
-                    splitTokens = bestTokens
-                    repeat { end = scalars.index(after: end) }
-                    while end < span.upperBound && scalars[end].properties.isWhitespace
-                    normalized.append(" ")
-                    continue
-                }
-                end = scalars.index(after: end)
-                normalized.unicodeScalars.append(scalar)
-                let tokens = encode(Self.prepared(normalized))
-                if tokens.count > SpeechChunk.tokenLimit {
-                    if let split, split > start {
-                        best = split
-                        bestTokens = splitTokens
-                    }
-                    break
-                }
-                best = end
-                bestTokens = tokens
+        guard let start = scalars[cursor...].firstIndex(where: { !$0.properties.isWhitespace }) else { return nil }
+        var end = start
+        var best = start, split: String.Index?
+        var bestTokens: [Int] = [], splitTokens: [Int] = []
+        var normalized = ""
+        while end < text.endIndex {
+            let scalar = scalars[end]
+            if scalar.properties.isWhitespace {
+                split = best
+                splitTokens = bestTokens
+                repeat { end = scalars.index(after: end) }
+                while end < text.endIndex && scalars[end].properties.isWhitespace
+                normalized.append(" ")
+                continue
             }
-            if best < span.upperBound { remainder = best..<span.upperBound }
-            let words = text[start..<best].split(whereSeparator: \.isWhitespace)
-            return SpeechChunk(range: NSRange(start..<best, in: text), tokens: bestTokens,
-                               trailingFrames: words.count <= 4 ? 5 : 3)
+            end = scalars.index(after: end)
+            normalized.unicodeScalars.append(scalar)
+            let tokens = encode(normalized)
+            if tokens.count > SpeechChunk.tokenLimit {
+                if let split, split > start {
+                    best = split
+                    bestTokens = splitTokens
+                }
+                break
+            }
+            best = end
+            bestTokens = tokens
         }
-        return nil
-    }
-
-    private static func prepared(_ text: String) -> String {
-        var normalized = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard let first = normalized.first else { return "" }
-        normalized.replaceSubrange(normalized.startIndex...normalized.startIndex, with: first.uppercased())
-        if let last = normalized.last, !".!?…".contains(last) { normalized.append(".") }
-        return normalized
+        cursor = best
+        let words = text[start..<best].split(whereSeparator: \.isWhitespace)
+        return SpeechChunk(range: NSRange(start..<best, in: text), tokens: bestTokens,
+                           trailingFrames: words.count <= 4 ? 5 : 3)
     }
 }
 

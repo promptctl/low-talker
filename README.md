@@ -32,6 +32,16 @@ Both macOS installers built from this branch include Pocket TTS. Releases throug
 
 LowTalker stores recordings, encoded copies and imports on this Mac. **Delete voice** removes LowTalker's copy and leaves an original import file alone. Ordinary Homebrew uninstall keeps your data. To also move LowTalker's settings and custom voices to the Trash, use `brew uninstall --cask --zap low-talker`.
 
+### Diagnose a pause on macOS
+
+Open **Voices… → Log speech text…** and choose **Start logging**. Reproduce the pause, then choose **Stop logging speech text**. Capture stops automatically after ten minutes. While active, this puts speech requests from **any app** using a LowTalker voice into the Mac’s system log. Requests can include private text, markup and links. Choose a non-sensitive example and review the text before sharing it. Stopping leaves existing entries in the log.
+
+Run this in Terminal to compare the original speech markup from macOS (`input`) with the phrases sent to the model (`model`). Each request gets its own ID. Model phrases are numbered by `chunk`. Long entries split into numbered pieces starting at zero, with `last=true` on the final piece.
+
+```sh
+/usr/bin/log show --last 10m --info --style compact --predicate 'subsystem == "ai.promptctl.low-talker" AND category == "system-speech" AND eventMessage BEGINSWITH "speech_text "'
+```
+
 ## Install
 
 You need a Mac with Apple silicon and macOS 15 or later.

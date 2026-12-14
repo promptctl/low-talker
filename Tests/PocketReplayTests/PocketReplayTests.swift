@@ -63,17 +63,27 @@ struct PocketReplayTests {
                 print("pocket-replay voice=\(name) samples=\(pcm.count) matched=\(matched)")
             }
         }
-        try await readParagraph(synth, presets: presets)
+        try await readParagraph(synth, presets: presets, listener: listener)
         if let report = environment["POCKET_REPLAY_REPORT"], matches == voices.count * sentences.count {
             try "Matched \(matches) utterances across \(voices.count) voices.\n".write(toFile: report, atomically: true, encoding: .utf8)
         }
     }
 
+    // [LAW:verifiable-goals] Hold generation noise constant when measuring
+    // pauses. The model, rate conversion, markers and render buffer are real.
+    private struct ReplaySynthesizer: Synthesizer {
+        let model: PocketSynthesizer
+        func synthesize(_ text: String, voice: VoiceConditioning, seed: UInt64,
+                        emit: @Sendable (SpeechFrame) async throws -> Void) async throws {
+            try await model.synthesize(text, voice: voice, seed: VoiceLevel.seed, emit: emit)
+        }
+    }
+
     // [LAW:behavior-not-structure] Pull speech as a macOS client would, across
     // many render buffers, and require a marker for every spoken sentence.
-    private func readParagraph(_ synth: PocketSynthesizer, presets: [ProviderVoice]) async throws {
+    private func readParagraph(_ synth: PocketSynthesizer, presets: [ProviderVoice], listener: ParakeetTranscriber) async throws {
         let unit = try SpeechUnit(componentDescription: OfflinePull.speechComponent, voices: { presets },
-                                  selection: .init(domain: UUID().uuidString, changed: {}), load: { synth })
+                                  selection: .init(domain: UUID().uuidString, changed: {}), load: { ReplaySynthesizer(model: synth) })
         try unit.allocateRenderResources()
         defer { unit.cancelSpeechRequest(); unit.deallocateRenderResources() }
         let selected = try #require(unit.speechVoices.first)
@@ -82,8 +92,12 @@ struct PocketReplayTests {
         unit.speechSynthesisOutputMetadataBlock = { markers, _ in
             offsets.withLock { $0.append(contentsOf: markers.map(\.byteSampleOffset)) }
         }
+        let joins = [
+            ("rate", "Here's the <prosody rate='50%'>actual</prosody> audio you requested.", "requested"),
+            ("capacity", "The library will open its reading room early on Saturdays through the end of the summer so that families who take the first bus into town can return their books before the market opens and still have time to meet their friends for breakfast at the cafe on the square.", "square")
+        ]
         let sentences = ["The morning train crossed the river just as the sun came up.",
-                         "I opened my book and found the note you left inside.", "It was a pleasure to see you again."]
+                         "I opened my book and found the note you left inside.", "It was a pleasure to see you again."] + joins.map(\.1)
         let ssml = "<speak>" + sentences.map { "<s>\($0)</s>" }.joined() + "</speak>"
         unit.synthesizeSpeechRequest(.init(ssmlRepresentation: ssml, voice: selected))
         var pcm = [Float]()
@@ -107,7 +121,32 @@ struct PocketReplayTests {
             let audible = pcm[start..<end].contains { abs($0) > 0.001 }
             try #require(audible, "Silent sentence starting at sample \(start)")
         }
+        for (index, (name, _, lastWord)) in joins.enumerated() {
+            let position = sentences.count - joins.count + index
+            let speech = pcm[boundaries[position]..<boundaries[position + 1]]
+            let milliseconds = longestPause(in: speech)
+            let heard = try await listener.transcribe(resample(Array(speech)), expecting: .empty).transcript.text
+            print("pocket-replay join=\(name) longest_internal_pause_ms=\(milliseconds) heard=\(heard)")
+            #expect(milliseconds < 350, "Sentence-like pause within the \(name) fixture")
+            #expect(words(heard).last == Substring(lastWord), "Stopped before the end of the \(name) fixture")
+        }
         print("pocket-replay paragraph samples=\(pcm.count) markers=\(markers)")
+    }
+
+    // Measure energy over 10 ms rather than treating an isolated decoder
+    // transient at the very start as the first word of a sentence.
+    private func longestPause(in pcm: ArraySlice<Float>) -> Int {
+        let window = SpeechFrame.sampleRate / 100
+        var lastSound: Int?, longest = 0
+        for start in stride(from: pcm.startIndex, to: pcm.endIndex, by: window) {
+            let samples = pcm[start..<min(pcm.endIndex, start + window)]
+            let energy = samples.reduce(Float.zero) { $0 + $1 * $1 }
+            if energy > Float(samples.count) * 0.003 * 0.003 {
+                if let lastSound { longest = max(longest, start - lastSound) }
+                lastSound = samples.endIndex
+            }
+        }
+        return longest * 1000 / SpeechFrame.sampleRate
     }
 
     private func fixtureRecording() throws -> VoiceRecording {

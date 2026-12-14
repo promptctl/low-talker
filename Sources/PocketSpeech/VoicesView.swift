@@ -106,6 +106,9 @@ public struct VoicesView: View {
     @State private var importing: String?
     #if os(iOS)
     @State private var credits: URL?
+    #elseif os(macOS)
+    @State private var loggingUntil: Date?
+    @State private var confirmLogging = false
     #endif
     @StateObject private var audition = Audition()
     @Environment(\.openURL) private var openURL
@@ -192,10 +195,30 @@ public struct VoicesView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(settings.instructions).font(.callout)
                 #if os(macOS)
-                Button("Open " + settings.pane + " settings") {
-                    openURL(SpeechSettings.macURL) { opened in
-                        if !opened { error = "Couldn’t open System Settings." }
+                HStack {
+                    Button("Open " + settings.pane + " settings") {
+                        openURL(SpeechSettings.macURL) { opened in
+                            if !opened { error = "Couldn’t open System Settings." }
+                        }
                     }
+                    Spacer()
+                    TimelineView(.explicit([Date.now, loggingUntil].compactMap { $0 })) { context in
+                        if let loggingUntil, context.date < loggingUntil {
+                            Button("Stop logging speech text") { setLogging(false) }
+                        } else {
+                            Button("Log speech text…") { confirmLogging = true }
+                        }
+                    }
+                }
+                .onAppear {
+                    do { loggingUntil = try preference.speechTextLog.deadline() }
+                    catch { self.error = error.localizedDescription }
+                }
+                .alert("Log speech text for \(SpeechTextLog.minutes) minutes?", isPresented: $confirmLogging) {
+                    Button("Start logging") { setLogging(true) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Speech requests from any app, including private text, markup and links, will be readable in this Mac’s system log. Stopping leaves existing entries in the log.")
                 }
                 #elseif os(iOS)
                 Button("Voice credits and licenses") {
@@ -229,6 +252,13 @@ public struct VoicesView: View {
         .onAppear { reload() }
         .onDisappear { audition.stop() }
     }
+
+    #if os(macOS)
+    private func setLogging(_ enabled: Bool) {
+        do { loggingUntil = try preference.speechTextLog.setEnabled(enabled) }
+        catch { self.error = error.localizedDescription }
+    }
+    #endif
 
     private func preview(_ voice: ProviderVoice, library: PocketSpeech) {
         error = nil
