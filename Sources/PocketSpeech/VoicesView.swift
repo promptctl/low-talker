@@ -211,10 +211,10 @@ public struct VoicesView: View {
                     }
                 }
                 .onAppear {
-                    do { loggingUntil = try SpeechTextLog().deadline() }
+                    do { loggingUntil = try preference.speechTextLog.deadline() }
                     catch { self.error = error.localizedDescription }
                 }
-                .alert("Log speech text for 10 minutes?", isPresented: $confirmLogging) {
+                .alert("Log speech text for \(SpeechTextLog.minutes) minutes?", isPresented: $confirmLogging) {
                     Button("Start logging") { setLogging(true) }
                     Button("Cancel", role: .cancel) {}
                 } message: {
@@ -255,7 +255,7 @@ public struct VoicesView: View {
 
     #if os(macOS)
     private func setLogging(_ enabled: Bool) {
-        do { loggingUntil = try SpeechTextLog().setEnabled(enabled) }
+        do { loggingUntil = try preference.speechTextLog.setEnabled(enabled) }
         catch { self.error = error.localizedDescription }
     }
     #endif

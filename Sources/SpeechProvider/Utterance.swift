@@ -8,19 +8,16 @@ struct Utterance {
     struct Part {
         var text: String
         let prosody: Prosody
-        var sentence: NSRange?
-        var heading: SpeechLayout.Heading?
-        var endsSentence = false
-
-        var modelText: String {
-            var words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                .replacing(#/ (?=[.,!?;:])/#, with: "")
-            if heading == .numbered { words = "Section " + words }
-            if endsSentence, let last = words.last, last.isLetter || last.isNumber { words.append(".") }
-            return words
-        }
     }
-    let parts: [Part]
+
+    // [LAW:one-source-of-truth] One highlight and one heading decision for
+    // the whole sentence, even when its speech rate changes partway through.
+    struct Sentence {
+        let range: NSRange
+        let isHeading: Bool
+        let parts: [Part]
+    }
+    let sentences: [Sentence]
 
     /// Expat reports lexical UTF-8 spans even for an entity or a normalized
     /// newline. Apple highlights UTF-16 offsets into the original SSML.
@@ -56,55 +53,58 @@ struct Utterance {
         }
         let status = bytes.withUnsafeBytes { XML_Parse(parser, $0.bindMemory(to: CChar.self).baseAddress, Int32($0.count), 1) }
         guard status == XML_STATUS_OK, reader.speak else { throw ProviderError.invalidSSML }
-        let input = reader.runs.map(\.text).joined()
-        parts = try Self.sentences(reader.runs, layout: SpeechLayout(input, headingStarts: reader.headingStarts))
+        let layout = try SpeechLayout(String(decoding: reader.input, as: UTF16.self), headingStarts: reader.headingStarts)
+        sentences = try Self.map(layout, onto: reader.runs)
     }
 
     private struct Run {
-        let text: String, prosody: Prosody, source: NSRange
-        func original(_ local: NSRange) -> NSRange {
-            guard text.utf16.count == source.length else { return source }
-            return NSRange(location: source.location + local.location, length: local.length)
+        let span: NSRange, prosody: Prosody, source: NSRange
+
+        // An entity or normalized CRLF is one decoded character. Expat
+        // reports its whole lexical spelling as a separate character event.
+        func original(_ segment: NSRange) -> NSRange {
+            guard span.length == source.length else { return source }
+            return NSRange(location: source.location + segment.location - span.location, length: segment.length)
         }
     }
 
-    private static func sentences(_ runs: [Run], layout: SpeechLayout) -> [Part] {
-        let text = layout.text
-        let content = text as NSString
-        var parts: [Part] = [], runIndex = 0, runStart = 0
-        let nonSpace = CharacterSet.whitespacesAndNewlines.inverted
-        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .substringNotRequired]) { _, range, _, _ in
-            let span = NSRange(range, in: text)
-            let first = content.rangeOfCharacter(from: nonSpace, options: [], range: span)
-            guard first.location != NSNotFound else { return }
-            let last = content.rangeOfCharacter(from: nonSpace, options: .backwards, range: span)
-            let sentence = NSUnionRange(first, last), index = parts.count
+    private static func map(_ layout: SpeechLayout, onto runs: [Run]) throws -> [Sentence] {
+        var index = 0
+        return try layout.sentences.map { sentence in
             var original: NSRange?
-            while runIndex < runs.count && runStart < NSMaxRange(sentence) {
-                let run = runs[runIndex], extent = NSRange(location: runStart, length: run.text.utf16.count)
-                let segment = NSIntersectionRange(sentence, extent)
+            var parts: [Part] = []
+            var previousEnd = sentence.body.location
+            while index < runs.count && runs[index].span.location < NSMaxRange(sentence.highlight) {
+                let run = runs[index]
+                let segment = NSIntersectionRange(sentence.highlight, run.span)
                 if segment.length > 0 {
-                    let local = NSRange(location: segment.location - runStart, length: segment.length)
-                    let source = run.original(local)
+                    let source = run.original(segment)
                     original = original.map { NSUnionRange($0, source) } ?? source
-                    let spoken = content.substring(with: segment)
-                    // [LAW:types-are-the-program] Whitespace between runs belongs
-                    // to a phrase and cannot have an audible rate of its own.
-                    if parts.count > index && (parts.last?.prosody == run.prosody || spoken.allSatisfy(\.isWhitespace)) {
-                        parts[parts.count - 1].text += spoken
-                    } else { parts.append(Part(text: spoken, prosody: run.prosody)) }
                 }
-                if NSMaxRange(extent) > NSMaxRange(sentence) { break }
-                runStart = NSMaxRange(extent)
-                runIndex += 1
+                let body = NSIntersectionRange(sentence.body, run.span)
+                if body.length > 0 {
+                    let spoken = layout.spoken(in: body)
+                    if !parts.isEmpty && (parts.last?.prosody == run.prosody || spoken.allSatisfy(\.isWhitespace)) {
+                        if previousEnd < body.location { parts[parts.count - 1].text += " " }
+                        parts[parts.count - 1].text += spoken
+                    } else if !spoken.allSatisfy(\.isWhitespace) {
+                        parts.append(Part(text: spoken, prosody: run.prosody))
+                    }
+                    previousEnd = NSMaxRange(body)
+                }
+                if NSMaxRange(run.span) > NSMaxRange(sentence.highlight) { break }
+                index += 1
             }
-            if let original {
-                parts[index].sentence = original
-                parts[parts.count - 1].endsSentence = true
-                parts[index].heading = layout.heading(at: sentence)
+            guard let original, !parts.isEmpty else { throw ProviderError.invalidSSML }
+            for i in parts.indices {
+                parts[i].text = parts[i].text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             }
+            parts[0].text = sentence.kind.introduction + parts[0].text
+            if let last = parts.last?.text.last, last.isLetter || last.isNumber {
+                parts[parts.count - 1].text.append(".")
+            }
+            return Sentence(range: original, isHeading: sentence.kind.isHeading, parts: parts)
         }
-        return parts
     }
 
     private final class Reader {
@@ -113,7 +113,8 @@ struct Utterance {
         var runs: [Run] = [], stack: [Prosody] = []
         var speak = false, boundary = true
         var headingStarts = IndexSet()
-        private var heading = false, position = 0
+        var input = [UInt16]()
+        private var heading = false
         private var metadataDepth = 0
 
         init(_ source: String, parser: XML_Parser) {
@@ -154,17 +155,18 @@ struct Utterance {
             guard metadataDepth == 0, let prosody = stack.last else { return }
             let start = Int(XML_GetCurrentByteIndex(parser)), end = start + Int(XML_GetCurrentByteCount(parser))
             let source = NSRange(location: offsets[start], length: offsets[end] - offsets[start])
-            if boundary && !runs.isEmpty {
-                runs.append(Run(text: "\u{2029}", prosody: prosody, source: NSRange(location: source.location, length: 0)))
-                position += 1
-            }
+            // Layout separators have no SSML character range. Only decoded
+            // character events below enter the highlight map.
+            if boundary && !input.isEmpty { input.append(0x2029) }
             boundary = false
             if heading, let first = text.firstIndex(where: { !$0.isWhitespace }) {
-                headingStarts.insert(position + first.utf16Offset(in: text))
+                headingStarts.insert(input.count + first.utf16Offset(in: text))
                 heading = false
             }
-            position += text.utf16.count
-            runs.append(Run(text: text, prosody: prosody, source: source))
+            let startOffset = input.count
+            input.append(contentsOf: text.utf16)
+            runs.append(Run(span: NSRange(location: startOffset, length: input.count - startOffset),
+                            prosody: prosody, source: source))
         }
         private static func factor(_ value: String) -> Double {
             if value.hasSuffix("%"), let percentage = Double(value.dropLast()), percentage.isFinite, percentage > 0 {

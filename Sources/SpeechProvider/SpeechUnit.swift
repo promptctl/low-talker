@@ -11,9 +11,11 @@ struct SectionPause {
     // No previous audio means no lead-in, even if the selection starts at a heading.
     private var quiet: Int?
 
-    mutating func observe(_ samples: [Float]) {
+    mutating func observe(_ samples: some RandomAccessCollection<Float>) {
+        // Measure before voice calibration so a gain change cannot turn
+        // decoder noise into a second pause.
         if let last = samples.lastIndex(where: { abs($0) > 0.003 }) {
-            quiet = samples.count - last - 1
+            quiet = samples.distance(from: last, to: samples.endIndex) - 1
         } else {
             quiet = (quiet ?? 0) + samples.count
         }
@@ -73,6 +75,9 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
     private let availableVoices: @Sendable () throws -> [ProviderVoice]
     private let synthesizer: PreparedSynthesizer
     private let audio: RenderBuffer
+    #if os(macOS)
+    private let textLog: SpeechTextLog
+    #endif
     private let active = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     private let log = Logger(subsystem: "ai.promptctl.low-talker", category: "system-speech")
 
@@ -85,6 +90,9 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
         // hides it. Listing and synthesis both consult the current selection.
         availableVoices = { try selection.advertised(voices()) }
         audio = try RenderBuffer()
+        #if os(macOS)
+        textLog = selection.speechTextLog
+        #endif
         synthesizer = PreparedSynthesizer(load: load)
         try super.init(componentDescription: componentDescription, options: options)
         buses = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [output])
@@ -118,6 +126,7 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
     public override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
         #if os(macOS)
         let receivedAt = Date.now
+        let textLog = self.textLog
         #endif
         let markers = RequestMarkers(request: request, send: speechSynthesisOutputMetadataBlock)
         let source = request.ssmlRepresentation
@@ -130,20 +139,23 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                 let metrics = OSAllocatedUnfairLock(initialState: (first: Duration?.none, count: 0, pending: NSRange?.none, pause: SectionPause()))
                 let requestID = UUID()
                 var outcome = "finished", length = 0, rate = 1.0
+                var headingPadding = 0, joinedSilence = 0
                 defer {
                     ProviderMemory.sample("request_finished")
                     let result = metrics.withLock { $0 }
-                    log.info("speech_request voice=\(identifier, privacy: .public) text_length=\(length) rate=\(rate) first_frame=\(String(describing: result.first), privacy: .public) audio_frames=\(result.count) outcome=\(outcome, privacy: .public) request=\(requestID, privacy: .public)")
+                    log.info("speech_request voice=\(identifier, privacy: .public) text_length=\(length) first_rate=\(rate) first_frame=\(String(describing: result.first), privacy: .public) audio_frames=\(result.count) heading_padding_samples=\(headingPadding) trimmed_join_samples=\(joinedSilence) outcome=\(outcome, privacy: .public) request=\(requestID, privacy: .public)")
                 }
                 do {
                     try Task.checkCancellation()
                     #if os(macOS)
-                    let capture = SpeechTextLog().capture(input: source, receivedAt: receivedAt,
+                    let capture = textLog.capture(input: source, receivedAt: receivedAt,
                         write: SpeechTextLog.writer(request: requestID, logger: log))
                     #endif
                     let utterance = try Utterance(ssml: source)
-                    length = utterance.parts.reduce(0) { $0 + $1.text.utf16.count }
-                    rate = utterance.parts.first?.prosody.rate ?? 1
+                    length = utterance.sentences.reduce(0) { total, sentence in
+                        sentence.parts.reduce(total) { $0 + $1.text.utf16.count }
+                    }
+                    rate = utterance.sentences.first?.parts.first?.prosody.rate ?? 1
                     guard let voice = try availableVoices().first(where: { $0.identifier == identifier }) else { throw ProviderError.unknownVoice }
                     let model = try await synthesizer.get()
                     try Task.checkCancellation()
@@ -163,34 +175,40 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                             metrics.withLock { value in
                                 if value.first == nil { value.first = start.duration(to: clock.now) }
                                 value.count += end - startIndex
-                                value.pause.observe(output)
+                                value.pause.observe(samples[startIndex..<end])
                             }
                         }
                     }
-                    for part in utterance.parts {
-                        if part.heading != nil {
-                            let padding = metrics.withLock { $0.pause.missingSamples(rate: part.prosody.rate) }
+                    for sentence in utterance.sentences {
+                        if sentence.isHeading {
+                            let padding = metrics.withLock { $0.pause.missingSamples(rate: sentence.parts[0].prosody.rate) }
                             try await emit(Array(repeating: 0, count: padding))
+                            headingPadding += padding
                         }
-                        if let range = part.sentence { metrics.withLock { $0.pending = range } }
-                        let stretch = OSAllocatedUnfairLock(initialState: SpeechRate(part.prosody.rate))
-                        let text = part.modelText
-                        #if os(macOS)
-                        let previous = OSAllocatedUnfairLock(initialState: NSRange?.none)
-                        #endif
-                        try await model.synthesize(text, voice: conditioning, seed: UInt64.random(in: .min ... .max)) { frame in
-                            try Task.checkCancellation()
-                            #if os(macOS)
-                            if let capture, previous.withLock({ old in
-                                defer { old = frame.range }
-                                return old != frame.range
-                            }) {
-                                capture((text as NSString).substring(with: frame.range))
+                        metrics.withLock { $0.pending = sentence.range }
+                        let joined = OSAllocatedUnfairLock(initialState: SentenceAudio())
+                        for part in sentence.parts {
+                            let state = OSAllocatedUnfairLock(initialState:
+                                (stretch: SpeechRate(part.prosody.rate), previous: NSRange?.none))
+                            try await model.synthesize(part.text, voice: conditioning, seed: UInt64.random(in: .min ... .max)) { frame in
+                                try Task.checkCancellation()
+                                let (samples, beginsChunk) = state.withLock { value in
+                                    let starts = value.previous != frame.range
+                                    value.previous = frame.range
+                                    return (value.stretch.append(frame.samples), starts)
+                                }
+                                #if os(macOS)
+                                if beginsChunk, let capture {
+                                    capture((part.text as NSString).substring(with: frame.range))
+                                }
+                                #endif
+                                try await emit(joined.withLock { $0.append(samples, beginsChunk: beginsChunk) })
                             }
-                            #endif
-                            try await emit(stretch.withLock { $0.append(frame.samples) })
+                            let last = state.withLock { $0.stretch.finish() }
+                            try await emit(joined.withLock { $0.append(last) })
                         }
-                        try await emit(stretch.withLock { $0.finish() })
+                        try await emit(joined.withLock { $0.tail })
+                        joinedSilence += joined.withLock { $0.trimmed }
                     }
                     try await audio.finish(generation)
                 } catch {

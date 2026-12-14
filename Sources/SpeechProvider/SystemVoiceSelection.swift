@@ -34,6 +34,11 @@ public struct SystemVoiceSelection: Sendable {
     }
 
     private let preferences: VoicePreferences
+    #if os(macOS)
+    // [LAW:composability] Auditions and tests can select a different domain.
+    // Never consult the installed app's consent on their behalf.
+    public var speechTextLog: SpeechTextLog { SpeechTextLog(domain: preferences.domain) }
+    #endif
     private let sharedFile: @Sendable () throws -> URL?
     private let changed: @Sendable () -> Void
     private let key = "visibleSystemVoiceIdentifiers"

@@ -8,7 +8,8 @@ import os
 public struct SpeechTextLog: Sendable {
     private let preferences: VoicePreferences
     private let key = "speechTextLoggingUntil"
-    private static let duration: TimeInterval = 600
+    public static let minutes = 10
+    private static let duration = TimeInterval(minutes * 60)
 
     public init(domain: String = AppIdentity.voiceSelectionDomain) { preferences = VoicePreferences(domain: domain) }
 
@@ -34,17 +35,33 @@ public struct SpeechTextLog: Sendable {
     public func setEnabled(_ enabled: Bool, at now: Date = .now) throws -> Date? {
         let end = enabled ? now.addingTimeInterval(Self.duration) : nil
         preferences.set(key, end as NSDate?)
-        try preferences.synchronize()
+        do { try preferences.synchronize() }
+        catch {
+            // A failed Start must not leave a pending opt-in which another
+            // write to the shared domain could publish later.
+            if enabled {
+                preferences.set(key, nil)
+                try preferences.synchronize()
+            }
+            throw error
+        }
         return end
     }
 
-    typealias Write = @Sendable (_ stage: String, _ index: Int, _ text: String) -> Void
+    struct Entry: Sendable {
+        let stage: String
+        let chunk: Int
+        let piece: Int
+        let last: Bool
+        let text: String
+    }
+    typealias Write = @Sendable (Entry) -> Void
 
     static func writer(request: UUID, logger: Logger) -> Write {
-        { stage, index, piece in
+        { entry in
             // macOS trims whitespace at the end of an entry. Quote each
             // piece so a space at the split survives a log show round trip.
-            logger.notice("speech_text request=\(request, privacy: .public) stage=\(stage, privacy: .public) piece=\(index) text=\"\(piece, privacy: .public)\"")
+            logger.notice("speech_text request=\(request, privacy: .public) stage=\(entry.stage, privacy: .public) chunk=\(entry.chunk) piece=\(entry.piece) last=\(entry.last) text=\"\(entry.text, privacy: .public)\"")
         }
     }
 
@@ -53,7 +70,7 @@ public struct SpeechTextLog: Sendable {
     func capture(input: String, receivedAt: Date, write: @escaping Write) -> (@Sendable (String) -> Void)? {
         guard let end = authorizedUntil(), receivedAt >= end.addingTimeInterval(-Self.duration), receivedAt < end else { return nil }
 
-        @Sendable func record(_ stage: String, _ text: String) {
+        @Sendable func record(_ stage: String, _ chunk: Int, _ text: String) {
             // [LAW:effects-at-boundaries] Saved log entries allow 256 dynamic
             // bytes. Leave room for the request ID, stage and index.
             var piece = "", index = 0
@@ -61,16 +78,22 @@ public struct SpeechTextLog: Sendable {
                 let escaped = scalar.escaped(asASCII: false)
                 if piece.utf8.count + escaped.utf8.count > 180 {
                     guard authorizedUntil() == end else { return }
-                    write(stage, index, piece)
+                    write(Entry(stage: stage, chunk: chunk, piece: index, last: false, text: piece))
                     index += 1
                     piece = ""
                 }
                 piece += escaped
             }
-            if authorizedUntil() == end { write(stage, index, piece) }
+            if authorizedUntil() == end {
+                write(Entry(stage: stage, chunk: chunk, piece: index, last: true, text: piece))
+            }
         }
-        record("input", input)
-        return { record("model", $0) }
+        record("input", 0, input)
+        let next = OSAllocatedUnfairLock(initialState: 0)
+        return { text in
+            let chunk = next.withLock { index in defer { index += 1 }; return index }
+            record("model", chunk, text)
+        }
     }
 }
 #endif

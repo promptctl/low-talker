@@ -10,8 +10,8 @@ struct SpeechChunk {
 
 }
 
-/// Only tokenize the chunk the synthesizer is about to speak. Stop looking
-/// ahead when the normalized sentence reaches the model’s token budget.
+/// Tokenize one piece of the supplied phrase at a time. Each range identifies
+/// a new model generation to the audio joiner, including mid-sentence splits.
 struct SpeechChunks {
     private let text: String
     private var cursor: String.Index
