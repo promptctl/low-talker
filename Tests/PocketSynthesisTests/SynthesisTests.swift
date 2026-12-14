@@ -63,6 +63,18 @@ private func stubSynthesizer(eosLogit: Float = 0) throws -> PocketSynthesizer {
         #expect(chunk.tokens == Array("Read this.".utf8).map(Int.init))
     }
 
+    @Test func aTokenBudgetBreakDoesNotEndOrRestartASentence() throws {
+        let sentence = "The library will open its reading room early on Saturdays through the end of the summer so that families who take the first bus into town can return their books before the market opens and still have time to meet their friends for breakfast at the cafe on the square."
+        var chunks = SpeechChunks(sentence)
+        var input: [String] = []
+        while let chunk = chunks.next(encode: { Array($0.utf8).map(Int.init) }) {
+            #expect(chunk.tokens.count <= SpeechChunk.tokenLimit)
+            input.append(String(decoding: chunk.tokens.map(UInt8.init), as: UTF8.self))
+        }
+        #expect(input.count > 1)
+        #expect(input.joined(separator: " ") == sentence)
+    }
+
     @Test func noiseAndEndOfSpeechAreReproducible() {
         var a = Noise(state: 6, temperature: 0.3), b = a
         let first = a.latent()

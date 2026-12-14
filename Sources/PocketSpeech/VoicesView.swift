@@ -106,6 +106,9 @@ public struct VoicesView: View {
     @State private var importing: String?
     #if os(iOS)
     @State private var credits: URL?
+    #else
+    @State private var loggingUntil: Date?
+    @State private var confirmLogging = false
     #endif
     @StateObject private var audition = Audition()
     @Environment(\.openURL) private var openURL
@@ -192,10 +195,27 @@ public struct VoicesView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(settings.instructions).font(.callout)
                 #if os(macOS)
-                Button("Open " + settings.pane + " settings") {
-                    openURL(SpeechSettings.macURL) { opened in
-                        if !opened { error = "Couldn’t open System Settings." }
+                HStack {
+                    Button("Open " + settings.pane + " settings") {
+                        openURL(SpeechSettings.macURL) { opened in
+                            if !opened { error = "Couldn’t open System Settings." }
+                        }
                     }
+                    Spacer()
+                    TimelineView(.explicit([Date.now, loggingUntil ?? .distantFuture])) { context in
+                        if let loggingUntil, context.date < loggingUntil {
+                            Button("Stop logging speech text") { setLogging(false) }
+                        } else {
+                            Button("Log speech text…") { confirmLogging = true }
+                        }
+                    }
+                }
+                .onAppear { loggingUntil = SpeechTextLog().deadline() }
+                .alert("Log speech text for 10 minutes?", isPresented: $confirmLogging) {
+                    Button("Start logging") { setLogging(true) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Text sent to LowTalker voices from any app, including private content, will be readable in this Mac’s system log. Stopping logging leaves existing entries in the log.")
                 }
                 #elseif os(iOS)
                 Button("Voice credits and licenses") {
@@ -229,6 +249,13 @@ public struct VoicesView: View {
         .onAppear { reload() }
         .onDisappear { audition.stop() }
     }
+
+    #if os(macOS)
+    private func setLogging(_ enabled: Bool) {
+        do { loggingUntil = try SpeechTextLog().setEnabled(enabled) }
+        catch { self.error = error.localizedDescription }
+    }
+    #endif
 
     private func preview(_ voice: ProviderVoice, library: PocketSpeech) {
         error = nil
