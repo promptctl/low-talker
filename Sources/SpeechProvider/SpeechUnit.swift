@@ -179,8 +179,10 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                             }
                         }
                     }
-                    for sentence in utterance.sentences {
-                        if sentence.isHeading {
+                    // [LAW:one-source-of-truth] A boundary belongs to both
+                    // neighbors. Two adjacent headings share one pause.
+                    for (index, sentence) in utterance.sentences.enumerated() {
+                        if index > 0 && (sentence.isHeading || utterance.sentences[index - 1].isHeading) {
                             let padding = metrics.withLock { $0.pause.missingSamples(rate: sentence.parts[0].prosody.rate) }
                             try await emit(Array(repeating: 0, count: padding))
                             headingPadding += padding
