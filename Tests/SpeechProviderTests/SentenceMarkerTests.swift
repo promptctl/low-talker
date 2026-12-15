@@ -85,6 +85,34 @@ func underlineSeparatesALabelEvenBeforeLowercaseText(_ underline: String) throws
     #expect(sentences.flatMap(\.parts).map(\.text) == ["The plan was approved in 2024.", "Revenue rose."])
 }
 
+@Test func theBodyCanWrapAtASystemFeatureNameAfterAStandaloneLink() throws {
+    let source = "<speak>Full release verification report\nYou can use your usual\nSpeak Selection shortcut immediately.</speak>"
+    let sentences = try Utterance(ssml: source).sentences
+    #expect(sentences.flatMap(\.parts).map(\.text) ==
+            ["Full release verification report.", "You can use your usual Speak Selection shortcut immediately."])
+}
+
+@Test func aWrappedNumberedItemKeepsTheNameWithItsPreposition() throws {
+    let source = "<speak>1. Read the guide to\nCharles Lee's voice.</speak>"
+    let sentences = try Utterance(ssml: source).sentences
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["One, Read the guide to Charles Lee's voice."])
+}
+
+@Test func aListMakesVersionALabelInsteadOfANumericReference() throws {
+    let source = "<speak>Choose a version\n1. Stable\n2. Beta</speak>"
+    let sentences = try Utterance(ssml: source).sentences
+    #expect(sentences.map(\.isHeading) == [true, false, false])
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["Choose a version.", "One, Stable.", "Two, Beta."])
+}
+
+@Test func underlineAppliesToTheWholeWrappedLabel() throws {
+    let label = "Voice options for the\nnew model"
+    let source = "<speak>First.\n\(label)\n---\nChoose a voice.</speak>"
+    let sentences = try Utterance(ssml: source).sentences
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["First.", "Voice options for the new model.", "Choose a voice."])
+    #expect(sentences.map(\.range).map((source as NSString).substring(with:)) == ["First.", label, "Choose a voice."])
+}
+
 @Test(arguments: ["", "## "])
 func numberedSectionKeepsItsTitleAndOriginalHighlight(_ markup: String) throws {
     let first = "I've built the following model into the <a href='file:///private/epic'>updated Lit epic</a>."
