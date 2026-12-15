@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// [LAW:types-are-the-program] A number belongs to a block. Only the
 /// body goes to the sentence detector. Its first sentence owns the number,
@@ -11,10 +12,21 @@ struct SpeechLayout {
 
         var introduction: String {
             switch self {
-            case .item(let number): "\(number), "
+            case .item(let number): "\(Self.spokenNumber(number)), "
             case .heading(let number?): "Section \(number), "
             case .prose, .heading(nil): ""
             }
+        }
+
+        // [LAW:domain-language] A leading digit and comma can disappear in
+        // synthesis ("1, Buy milk"). Spell the label only in the spoken text.
+        private static func spokenNumber(_ digits: String) -> String {
+            let formatter = NumberFormatter()
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.numberStyle = .spellOut
+            guard let value = Int(digits), let words = formatter.string(from: NSNumber(value: value))
+            else { return digits }
+            return words.prefix(1).uppercased() + words.dropFirst()
         }
 
         var isHeading: Bool {
@@ -120,20 +132,12 @@ struct SpeechLayout {
 
     private static func blocks(in source: String, headingStarts: IndexSet) -> [Block] {
         var blocks = [Block]()
-        var lines = [Line]()
-        for match in source.matches(of: #/\S.*/#) {
-            // A Markdown underline belongs to the preceding title. It has
-            // no speech or highlight of its own.
-            if match.output.wholeMatch(of: #/-+\h*/#) != nil {
-                if let last = lines.indices.last, !lines[last].item, !lines[last].endsSentence,
-                   !paragraphBreak(source[lines[last].content.endIndex..<match.range.lowerBound]) {
-                    lines[last].heading = true
-                }
-            } else {
-                lines.append(Line(match.output, in: source, headingStarts: headingStarts))
-            }
+        // A Markdown underline belongs to its title. Only the first capture
+        // contributes words or a highlight.
+        let lines = source.matches(of: #/(?m)(\S.*)(\R\h*(?:-+|=+)\h*$)?/#).map { match in
+            Line(match.1, in: source, headingStarts: headingStarts, underlined: match.2 != nil)
         }
-        // [LAW:domain-language] Count markers across each paragraph, so
+        // Count markers across each paragraph, so
         // wrapping an item over several lines keeps the list intact.
         var listMarkers = IndexSet()
         var firstItem: Int?
@@ -148,6 +152,7 @@ struct SpeechLayout {
                 } else { firstItem = index }
             }
         }
+        let tagger = NLTagger(tagSchemes: [.lexicalClass, .lemma])
         var previousEnd = source.startIndex
         for (index, line) in lines.enumerated() {
             let gap = source[previousEnd..<line.content.startIndex]
@@ -157,12 +162,12 @@ struct SpeechLayout {
             let hardBreak = paragraphBreak(gap)
             let afterHeading = blocks.last?.kind.isHeading == true
             let wrappedNumber = line.number != nil && !line.heading && !hardBreak && !afterHeading &&
-                previous?.expectsNumber == true && !listMarkers.contains(index)
+                previous?.content.last?.isLetter == true && !listMarkers.contains(index)
             let number = wrappedNumber ? nil : line.number
-            let freshLine = previous == nil || hardBreak || afterHeading || previous?.endsSentence == true
-            let title = line.heading ||
-                (number != nil && !listMarkers.contains(index) && line.isTitle(between: previous, and: next, in: source)) ||
-                (freshLine && line.standsAlone(before: next))
+            let freshLine = previous == nil || hardBreak || previous?.endsSentence == true ||
+                (afterHeading && line.number == nil)
+            let title = line.heading || (freshLine && !wrappedNumber && !listMarkers.contains(index) &&
+                line.isTitle(between: previous, and: next, in: source, tagger: tagger))
             let end = line.content.endIndex.utf16Offset(in: source)
             if let previous, !title, (!line.item || wrappedNumber), !afterHeading,
                !hardBreak || line.continues(previous) {
@@ -182,7 +187,7 @@ struct SpeechLayout {
         var units = Array(source.utf16)
         // Some clients flatten paragraphs into spaces. Keep the number with
         // its item, but keep dates and numbered references with their noun.
-        for item in source.matches(of: #/\b(\p{L}+)([.!?:])\h+[0-9]{1,3}[.)]\h+(?=\p{Lu})/#) {
+        for item in source.matches(of: #/\b(\p{L}+)([.!?:])\h+[0-9]+[.)]\h+(?=\p{Lu})/#) {
             if item.2 == ".", Self.abbreviations.contains(String(item.1)) {
                 units[item.1.endIndex.utf16Offset(in: source)] = 32
             } else {
@@ -205,31 +210,11 @@ struct SpeechLayout {
     private struct Line {
         let content: Substring
         var offset: Int { content.startIndex.utf16Offset(in: content.base) }
-        var heading: Bool
+        let heading: Bool
         let item: Bool
         let number: String.Index?
 
-        var endsSentence: Bool {
-            content.last.map { ".!?…".contains($0) } == true
-        }
-
-        var expectsNumber: Bool {
-            content.contains(#/(?i)\b(?:page|chapter|section|figure|table|volume|number|version|step|item)$/#)
-        }
-
-        // [LAW:single-enforcer] A single break can be a visual wrap. Only
-        // infer a label at the start of a thought, never halfway through one.
-        func standsAlone(before next: Line?) -> Bool {
-            guard !item, let next, let last = content.last,
-                  last.isLetter || last.isNumber || last == ")" || last == ":",
-                  !content.contains(where: { ".!?…".contains($0) }),
-                  content.split(maxSplits: 10, whereSeparator: \.isWhitespace).count <= 10
-            else { return false }
-            if next.item { return next.number == nil || !expectsNumber }
-            guard next.content.first?.isUppercase == true else { return false }
-            // A name can start the next line in an unfinished phrase.
-            return !content.contains(#/(?i)(?:\b(?:a|an|the|and|or|but|for|from|in|of|on|at|to|with|by|is|are|was|were)|['’]s)$/#)
-        }
+        let endsSentence: Bool
 
         // Clients can put a style boundary anywhere in an unfinished phrase.
         // Keep a lowercase continuation with its text, including the first word.
@@ -237,22 +222,51 @@ struct SpeechLayout {
             !previous.item && previous.content.last?.isLetter == true && content.first?.isLowercase == true
         }
 
-        func isTitle(between previous: Line?, and next: Line?, in source: String) -> Bool {
-            guard let number, source[number] == ".", previous?.item != true,
-                  let next, !next.item, previous?.content.last != ":",
-                  !content[number...].dropFirst().contains(where: { ".!?…".contains($0) }),
-                  content[number...].dropFirst().first(where: { !$0.isWhitespace })?.isUppercase == true
+        // [LAW:single-enforcer] Explicit headings need no guess. For a soft
+        // wrap, look for a complete short label followed by a fresh thought.
+        func isTitle(between previous: Line?, and next: Line?, in source: String, tagger: NLTagger) -> Bool {
+            guard let next, !endsSentence else { return false }
+            let words = number.map { content[$0...].dropFirst() } ?? content
+            guard !words.contains(#/[.!?…]\s/#) else { return false }
+            if let number {
+                guard source[number] == ".", previous?.item != true, !next.item, previous?.content.last != ":",
+                      words.first(where: { !$0.isWhitespace })?.isUppercase == true else { return false }
+                let gap = source[content.endIndex..<next.content.startIndex]
+                return SpeechLayout.paragraphBreak(gap) ||
+                    (gap.last?.isNewline == true && next.content.first?.isUppercase == true)
+            }
+            let labelWordLimit = 10
+            guard !item, let last = content.last,
+                  last.isLetter || last.isNumber || last == ")" || last == ":",
+                  next.item || next.content.first?.isUppercase == true,
+                  content.split(maxSplits: labelWordLimit, whereSeparator: \.isWhitespace).count <= labelWordLimit
             else { return false }
-            if let previous, !SpeechLayout.paragraphBreak(source[previous.content.endIndex..<content.startIndex]),
-               previous.content.last?.isPunctuation != true { return false }
-            let gap = source[content.endIndex..<next.content.startIndex]
-            return SpeechLayout.paragraphBreak(gap) ||
-                (gap.last?.isNewline == true && next.content.first?.isUppercase == true)
+            return !continuesInto(next, tagger: tagger)
         }
 
-        init(_ line: Substring, in source: String, headingStarts: IndexSet) {
+        // A name or number can start a continuation. Ask about the grammar
+        // of the short English label before treating a capital as a full stop.
+        private func continuesInto(_ next: Line, tagger: NLTagger) -> Bool {
+            if next.number != nil && content.contains(#/(?i)\b(?:page|chapter|section|figure|table|volume|number|version|step|item)$/#) { return true }
+            if content.contains(#/(?i)['‘’]s$/#) { return true }
+            let text = String(content)
+            tagger.string = text
+            tagger.setLanguage(.english, range: text.startIndex..<text.endIndex)
+            let end = text.index(before: text.endIndex)
+            switch tagger.tag(at: end, unit: .word, scheme: .lexicalClass).0 {
+            case .preposition, .conjunction, .determiner, .pronoun, .particle:
+                return true
+            case .verb:
+                return text.lowercased().hasSuffix("ing") ||
+                    tagger.tag(at: end, unit: .word, scheme: .lemma).0?.rawValue == "be" ||
+                    tagger.tag(at: text.startIndex, unit: .word, scheme: .lexicalClass).0 == .pronoun
+            default:
+                return false
+            }
+        }
+
+        init(_ line: Substring, in source: String, headingStarts: IndexSet, underlined: Bool) {
             let hashes = line.prefixMatch(of: #/#{1,6}\h+/#)
-            heading = hashes != nil || headingStarts.contains(line.startIndex.utf16Offset(in: source))
             let bullet = line.prefixMatch(of: #/[-*+•◦▪]\h+(?=\S)/#)
             let start = hashes?.range.upperBound ?? bullet?.range.upperBound ?? line.startIndex
             var end = line.endIndex
@@ -262,6 +276,9 @@ struct SpeechLayout {
             content = source[start..<end]
             number = content.prefixMatch(of: #/[0-9]+([.)])\h+\S/#)?.1.startIndex
             item = number != nil || bullet != nil
+            endsSentence = content.contains(#/[.!?…]["'”’)\]]*$/#)
+            heading = hashes != nil || headingStarts.contains(line.startIndex.utf16Offset(in: source)) ||
+                (underlined && !item && !endsSentence)
         }
     }
 }

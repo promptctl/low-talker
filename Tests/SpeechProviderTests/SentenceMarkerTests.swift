@@ -39,6 +39,10 @@ func standaloneReportEndsBeforeTheNextSentence(_ separator: String) throws {
 @Test(arguments: [
     "Here’s\nCharles reading the text.",
     "Listen to\nCharles reading the text.",
+    "Ask the expert about\nCharles Lee before you vote.",
+    "LowTalker is the app that\nReads your text aloud.",
+    "I met\nCharles yesterday.",
+    "Read the text aloud using\nSafari on your Mac.",
     "This is the\nLowTalker voice.",
     "After the upgrade,\nCharles is available.",
     "We heard the voice\nof Charles in the recording.",
@@ -51,18 +55,34 @@ func aWrappedPhraseStaysTogether(_ text: String) throws {
 }
 
 @Test func aListLabelEndsBeforeItsFirstItem() throws {
-    for (prefix, spoken) in [("  1.", "1, "), ("  1032.", "1032, "), ("-", "")] {
+    for (prefix, spoken) in [("  1.", "One, "), ("  1032.", "One thousand thirty-two, "), ("-", "")] {
         let text = "Shopping list\n\(prefix) Buy milk"
-        let sentences = try Utterance(ssml: "<speak>\(text)</speak>").sentences
+        let source = "<speak>\(text)</speak>"
+        let sentences = try Utterance(ssml: source).sentences
         #expect(sentences.flatMap(\.parts).map(\.text) == ["Shopping list.", spoken + "Buy milk."])
+        let item = prefix == "-" ? "Buy milk" : prefix.trimmingCharacters(in: .whitespaces) + " Buy milk"
+        #expect(sentences.map(\.range).map((source as NSString).substring(with:)) == ["Shopping list", item])
     }
 }
 
-@Test func underlineSeparatesALabelEvenBeforeLowercaseText() throws {
-    let source = "<speak>Voice options\n---\nchoose a voice.</speak>"
+@Test(arguments: ["---", "==="])
+func underlineSeparatesALabelEvenBeforeLowercaseText(_ underline: String) throws {
+    let source = "<speak>Voice options\n\(underline)\nchoose a voice.</speak>"
     let sentences = try Utterance(ssml: source).sentences
     #expect(sentences.flatMap(\.parts).map(\.text) == ["Voice options.", "choose a voice."])
     #expect(sentences.map(\.range).map((source as NSString).substring(with:)) == ["Voice options", "choose a voice."])
+}
+
+@Test func aQuotedSentenceAndADottedProductNameKeepTheirBoundaries() throws {
+    let source = "<speak>He said “done.”\nInstall Node.js\nChoose a version.</speak>"
+    let sentences = try Utterance(ssml: source).sentences
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["He said “done.”", "Install Node.js.", "Choose a version."])
+}
+
+@Test func aWrappedYearStillEndsTheSentence() throws {
+    let source = "<speak>The plan was approved in\n2024.\nRevenue rose.</speak>"
+    let sentences = try Utterance(ssml: source).sentences
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["The plan was approved in 2024.", "Revenue rose."])
 }
 
 @Test(arguments: ["", "## "])
@@ -80,7 +100,7 @@ func numberedSectionKeepsItsTitleAndOriginalHighlight(_ markup: String) throws {
 @Test func numberedListsDatesAndProseDoNotAcquireSectionLabels() throws {
     let text = "See page 1. Next, read version 2.5.\n1. Bring water.\n2. Pack lunch.\n3. Leave early."
     let sentences = try Utterance(ssml: "<speak>\(text)</speak>").sentences
-    #expect(sentences.flatMap(\.parts).map(\.text) == ["See page 1.", "Next, read version 2.5.", "1, Bring water.", "2, Pack lunch.", "3, Leave early."])
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["See page 1.", "Next, read version 2.5.", "One, Bring water.", "Two, Pack lunch.", "Three, Leave early."])
 }
 
 @Test func sectionRecognitionSurvivesTagsAndKeepsSentenceOffsets() throws {
@@ -99,7 +119,7 @@ func numberedSectionKeepsItsTitleAndOriginalHighlight(_ markup: String) throws {
 
 @Test func flattenedNumberedItemsStayWithTheirWords() throws {
     let sentences = try Utterance(ssml: "<speak>First steps. 1. Read this. 2. Do that.</speak>").sentences
-    #expect(sentences.flatMap(\.parts).map(\.text) == ["First steps.", "1, Read this.", "2, Do that."])
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["First steps.", "One, Read this.", "Two, Do that."])
 }
 
 @Test func anExplicitHeadingKeepsItsLabelEvenWhenTheNumberIsOnItsOwnLine() throws {
@@ -113,7 +133,7 @@ func numberedSectionKeepsItsTitleAndOriginalHighlight(_ markup: String) throws {
 @Test func anAbbreviatedDateAndAOneItemListStayProse() throws {
     let source = "<speak>Meet us on Jan. 1. Bring a coat.\nShopping:\n1. Buy milk</speak>"
     let sentences = try Utterance(ssml: source).sentences
-    #expect(sentences.flatMap(\.parts).map(\.text) == ["Meet us on Jan 1.", "Bring a coat.", "Shopping:", "1, Buy milk."])
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["Meet us on Jan 1.", "Bring a coat.", "Shopping:", "One, Buy milk."])
 }
 
 @Test func explicitRateChangesKeepTheirRateWithoutAddingFullStops() throws {
@@ -246,7 +266,7 @@ func providerMarksFirstOutputByteOfEverySentence(_ percentage: Int) async throws
 @Test func listItemsKeepTheirOwnMarkersAndWrappedContinuations() throws {
     let text = "Shopping:\n- Milk\n- Bread\n\n1. Bring water\n   Or juice\n2. Pack lunch"
     let sentences = try Utterance(ssml: "<speak>\(text)</speak>").sentences
-    #expect(sentences.flatMap(\.parts).map(\.text) == ["Shopping:", "Milk.", "Bread.", "1, Bring water Or juice.", "2, Pack lunch."])
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["Shopping:", "Milk.", "Bread.", "One, Bring water Or juice.", "Two, Pack lunch."])
 }
 
 @Test func whitespaceBetweenRatesDoesNotStartAnotherPhrase() throws {
@@ -259,7 +279,7 @@ func providerMarksFirstOutputByteOfEverySentence(_ percentage: Int) async throws
 @Test func inlineListsKeepNumbersWithItemsAndReferencesKeepNumbersWithNouns() throws {
     let source = "<speak>See Fig. 1. Next, see Table 2.\n\nShopping: 1. Buy milk. 2. Buy eggs.</speak>"
     let sentences = try Utterance(ssml: source).sentences
-    #expect(sentences.flatMap(\.parts).map(\.text) == ["See Fig 1.", "Next, see Table 2.", "Shopping:", "1, Buy milk.", "2, Buy eggs."])
+    #expect(sentences.flatMap(\.parts).map(\.text) == ["See Fig 1.", "Next, see Table 2.", "Shopping:", "One, Buy milk.", "Two, Buy eggs."])
 }
 
 @Test func joinsRemoveOnlyExcessSilenceBetweenChunksOfOneSentence() {
