@@ -179,12 +179,16 @@ public final class SpeechUnit: AVSpeechSynthesisProviderAudioUnit, @unchecked Se
                             }
                         }
                     }
+                    // [LAW:one-source-of-truth] A boundary belongs to both
+                    // neighbors. Two adjacent headings share one pause.
+                    var previousWasHeading = false
                     for sentence in utterance.sentences {
-                        if sentence.isHeading {
+                        if previousWasHeading || sentence.isHeading {
                             let padding = metrics.withLock { $0.pause.missingSamples(rate: sentence.parts[0].prosody.rate) }
                             try await emit(Array(repeating: 0, count: padding))
                             headingPadding += padding
                         }
+                        previousWasHeading = sentence.isHeading
                         metrics.withLock { $0.pending = sentence.range }
                         let joined = OSAllocatedUnfairLock(initialState: SentenceAudio())
                         for part in sentence.parts {
