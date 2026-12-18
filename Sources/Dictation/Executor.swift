@@ -63,7 +63,8 @@ public struct Executor {
     /// method's answer.
     public struct Performed: CustomStringConvertible, Sendable {
         /// The text as it landed, which the input method fitted to the field: what a take-back
-        /// finds there. Never said: it is the person's words.
+        /// finds there. Never said: it is the person's words. Empty for a request that only
+        /// changed what the press shows marked.
         public let landed: String
         /// The field's own text it took the place of, what a cancel puts back, nil where the input
         /// method did not say: it could not read the field, or is of a build before it said. Never
@@ -75,51 +76,80 @@ public struct Executor {
         /// and the dictation's first words being ready, and those go where the cursor is then.
         /// [FRAMING:representation]
         public let into: BundleID
+        /// What of the press's composition the field shows marked after it, nil for a request
+        /// carrying none.
+        public let marked: Marked?
         public let acknowledged: Duration
         public let since: Since.Key
 
         public var description: String {
             "inserted \(counted(characters, "character", "characters")) at the cursor in \(into.rawValue), "
                 + (replaced.map { "in place of \(counted($0.count, "character", "characters")), " } ?? "in place of what the input method did not say, ")
+                + (marked.map { "\($0), " } ?? "")
                 + "\(since.rawValue) to acknowledged \(Int(acknowledged / .milliseconds(1))) ms"
         }
     }
 
-    /// Inserts the transcript's text as one insert, logged as it completes, and answers with
-    /// what was done: nil for a blank transcript, which is nothing said and inserts nothing.
-    /// Throws the input method's refusal or the channel's failure as it is.
+    /// The words a press shows marked after an insert's own, within its composition.
+    public struct Showing: Sendable {
+        public let marking: Transcript
+        public let composition: Composition
+
+        public init(_ marking: Transcript, in composition: Composition) {
+            (self.marking, self.composition) = (marking, composition)
+        }
+    }
+
+    /// Inserts the transcript's text as one insert, `showing` marked after it where a press shows
+    /// its composition, logged as it completes, and answers with what was done: nil for a blank
+    /// transcript showing nothing, which is nothing said and changes nothing. Throws the input
+    /// method's refusal or the channel's failure as it is.
     ///
-    /// `last` is the same dictation's latest insert, if it made one. The insert goes only to
-    /// the app that one went to, so a dictation's words all land in one app, and the first
-    /// goes to the cursor in front. [LAW:one-source-of-truth] Derived here from what landed,
-    /// the one record of where that was.
+    /// `bound` is the app the same dictation's requests went to, if any was answered. The insert
+    /// goes only there, so a dictation's words all land in one app, and the first goes to the
+    /// cursor in front.
     @discardableResult
-    public func insert(_ transcript: Transcript, following last: Performed?, since: Since) async throws(InsertFailure) -> Performed? {
-        guard !transcript.isBlank else { return nil }
-        let destination = last.map { Destination.app($0.into.rawValue) } ?? .cursorInFront
+    public func insert(_ transcript: Transcript, showing: Showing? = nil, into bound: BundleID?, since: Since) async throws(InsertFailure) -> Performed? {
+        guard !transcript.isBlank || showing != nil else { return nil }
+        let destination = bound.map { Destination.app($0.rawValue) } ?? .cursorInFront
+        let request = showing.map { InsertRequest(transcript.text, showing: $0.marking.text, into: destination, in: $0.composition) }
+            ?? InsertRequest(transcript.text, into: destination)
         // Awaited, so the round trip runs on a thread of its own: this is the main actor, and
         // `Inserter` says in its own contract that the blocking call must not pump it.
         // [LAW:no-ambient-temporal-coupling]
-        let inserted = try await inserter.insert(transcript.text, into: destination)
-        let done = Performed(landed: inserted.text, replaced: inserted.replaced, into: BundleID(rawValue: inserted.into),
+        let inserted = try await inserter.insert(request)
+        let done = Performed(landed: inserted.text, replaced: inserted.replaced, into: BundleID(rawValue: inserted.into), marked: inserted.marked,
                              acknowledged: clock.now - since.instant, since: since.key)
         log.info("\(done.description, privacy: .public)")
         return done
     }
 
-    /// Takes back what a cancelled dictation's own inserts put at the cursor, as `request` says.
+    /// Takes back what a cancelled dictation's own inserts put at the cursor, as `request` says,
+    /// and the composition it shows with them, answering what of it stands marked after.
     /// The input method reads the field before it changes it, and refuses, changing nothing,
     /// when the stretch it names is not there.
     ///
     /// Not an insert of words, so not `insert`: nothing is carried ahead of it. Throws as `insert`
     /// does, and a failure that may have landed is not retried: a second take-back could remove
     /// words that are not this dictation's. [LAW:no-silent-failure]
-    func takeBack(_ request: TakeBack.Request) async throws(InsertFailure) {
+    func takeBack(_ request: TakeBack.Request) async throws(InsertFailure) -> Marked? {
         let started = clock.now
         // What stays is counted as the input method answered it landed: the earlier dictation
         // fitted again where it now sits, then the restored text as it was.
-        let left = try await inserter.insert(request.insert).text.utf16.count
-        let restored = request.takeBack.restoring.utf16.count
-        log.info("took back \(request.takeBack.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(request.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text, in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
+        let inserted = try await inserter.insert(request.insert)
+        let left = inserted.text.utf16.count
+        let restored = request.restoring.utf16.count
+        log.info("took back \(request.replacing.utf16.count, privacy: .public) UTF-16 units before the caret in \(request.into.rawValue, privacy: .public), leaving \(left - restored, privacy: .public) of earlier dictation and putting back \(restored, privacy: .public) of the field's own text\(inserted.marked.map { ", \($0)" } ?? "", privacy: .public), in \(Int((clock.now - started) / .milliseconds(1)), privacy: .public) ms")
+        return inserted.marked
+    }
+
+    /// Ends a press's composition as `request` says, which carries no words of the press's: its
+    /// marked text taken away, or the field's own text it took the place of put back over it.
+    /// Answers what of it stands marked after, and throws as `insert` does. Not retried, for the
+    /// reason a take-back is not. [LAW:no-silent-failure]
+    func end(_ request: InsertRequest) async throws(InsertFailure) -> Marked? {
+        let inserted = try await inserter.insert(request)
+        log.info("ended a dictation's composition in \(inserted.into, privacy: .public), putting back \(request.takeBack?.restoring.utf16.count ?? 0, privacy: .public) UTF-16 units of the field's own text\(inserted.marked.map { ", \($0)" } ?? "", privacy: .public)")
+        return inserted.marked
     }
 }

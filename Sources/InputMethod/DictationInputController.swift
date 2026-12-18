@@ -184,12 +184,23 @@ public final class DictationInputController: IMKInputController, InputController
     /// Focus left this controller's client.
     ///
     /// Said as this controller, so `FocusedClient` removes this client's cursor and never another
-    /// controller's that arrived first.
+    /// controller's that arrived first. A composition of the input method's standing there is
+    /// committed first, while the client is still this controller's to call: focus moving ends it,
+    /// and its words stay as typed text (IMKInputController.h's `commitComposition:`).
     nonisolated override public func deactivateServer(_: Any!) {
         entered(()) {
             let held = self.holding
+            let kept = self.process.focused.keepComposition(of: self)
             self.process.focused.left(self)
-            return ((), .deactivated(holding: held))
+            return ((), .deactivated(holding: held, kept: kept))
         }
+    }
+
+    /// The client wants its composition ended now: the input method's marked text there is
+    /// committed as the client shows it, so it stays as typed text, which IMKInputController.h
+    /// gives as the typical response. A client showing none of it is left alone, so the commit and
+    /// deactivation that can both follow one click commit it once.
+    nonisolated override public func commitComposition(_: Any!) {
+        entered(()) { ((), .committedComposition(kept: self.process.focused.keepComposition(of: self), holding: self.holding)) }
     }
 }

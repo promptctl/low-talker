@@ -9,14 +9,62 @@ import Insertion
 /// `insertText` this decides.
 public nonisolated struct Commit: Equatable, Sendable {
     public let text: String
-    /// NSNotFound for a dictation: at the client's selection, which the client replaces by its own
-    /// rule, a client without document access included. For a take-back, the range the words to
-    /// take back were proved to fill, which only a client that was read is sent.
+    /// NSNotFound for a dictation: at the client's selection, or its marked text, which the client
+    /// replaces by its own rule, a client without document access included. For a take-back, the
+    /// range the words to take back were proved to fill, which only a client that was read is sent.
     let replacementRange: NSRange
     public let placement: Placement
     /// The input method's words before the caret this commit leaves, its own last among them: what
     /// the client keeps for the next commit, and never part of an event, being the person's words.
+    /// It ends where `text` ends, which is where any marking after it begins.
     let run: Run?
+    /// What of a press's composition the commit leaves marked.
+    let marking: Marking
+
+    /// What a commit does with marked text, which a press shows after the words it commits.
+    ///
+    /// [LAW:types-are-the-program] Decided here with the words, against the one reading they are
+    /// fitted to, so the client calls that make it (`edits`) come out of a value and are never a
+    /// branch in the effect.
+    enum Marking: Equatable, Sendable {
+        /// None after the commit, and none it must take away first: the field shows none there, or
+        /// the commit's own text replaces what it shows.
+        case none
+        /// Its text marked after the commit's, where it lands (`at`, UTF-16), over what of the
+        /// press's composition stands there.
+        case show(String, at: NSRange)
+        /// The marked text that stands there taken away, before the commit's text goes in: words go
+        /// at an explicit range, or none go in its place.
+        case remove
+        /// A marking asked of a field that cannot be read, which is shown nowhere: no marked text
+        /// could be read back from it, or told apart from the field's own.
+        case unshown(Unreadable)
+    }
+
+    /// One call into the client, in the order the commit makes them.
+    enum Edit: Equatable, Sendable {
+        case insert(String, replacementRange: NSRange)
+        /// `setMarkedText` at the marked text or the selection, the selection put after it; "" takes
+        /// the marked text away.
+        case mark(String)
+    }
+
+    /// The calls into the client that make this commit: the marked text taken away, then the words
+    /// in, then the marking shown after them. Words that are none at the selection are no call.
+    var edits: [Edit] {
+        let removal: [Edit] = marking == .remove ? [.mark("")] : []
+        let words: [Edit] = text.isEmpty && replacementRange.location == NSNotFound ? [] : [.insert(text, replacementRange: replacementRange)]
+        let shown: [Edit] = if case .show(let marked, _) = marking { [.mark(marked)] } else { [] }
+        return removal + words + shown
+    }
+
+    /// What puts the field back as the commit left it before its marking, for a client that does
+    /// not report that marking back: the marking taken away, or, where it alone took the place of
+    /// the field's own text, that text committed back over it. And what the commit then replaced.
+    var unmarking: (edits: [Edit], replaced: String?) {
+        guard text.isEmpty, let replaced = placement.replaced, !replaced.isEmpty else { return ([.mark("")], placement.replaced) }
+        return ([.insert(replaced, replacementRange: NSRange(location: NSNotFound, length: 0))], "")
+    }
 
     /// How the words were placed: fitted to a field that was read, or as the engine wrote them,
     /// because the field could not be read.
@@ -106,11 +154,14 @@ public nonisolated struct Commit: Equatable, Sendable {
     enum Untaken: Error, Equatable, CustomStringConvertible {
         case unreadable(Unreadable)
         case unfound(Replacement.Unfound)
+        /// It names no words, which only the marked text it ends could place, and none stands.
+        case nothingMarked
 
         var description: String {
             switch self {
             case .unreadable(let reason): "the field could not be read, because \(reason)"
             case .unfound(let unfound): "\(unfound)"
+            case .nothingMarked: "it names no words, and no marked text stands to say where the dictation was"
             }
         }
     }
@@ -128,26 +179,31 @@ public nonisolated struct Commit: Equatable, Sendable {
         let source: Before
         /// The run's words these continue, or none.
         let continuing: String
+        /// Whether marked text stands there, which words at NSNotFound replace and an explicit range
+        /// must not land beside.
+        let overMarkedText: Bool
     }
 
     /// `request` against `reading`, after `run`, the input method's last words in this client. A
-    /// dictation goes in at the selection, fitted to the text either side of it. A take-back goes
-    /// in at the words it names, which must be immediately before the caret, and the earlier
-    /// dictation it leaves there is fitted to the text either side of those words. A field that
-    /// cannot be read takes a dictation as the engine wrote it, and refuses a take-back.
+    /// dictation goes in at the selection, or the marked text, fitted with its marking to the text
+    /// either side of it. A take-back goes in at the words it names, which must be immediately
+    /// before the caret or the marked text it ends, and the earlier dictation it leaves there is
+    /// fitted to the text either side of those words. A field that cannot be read takes a dictation
+    /// as the engine wrote it, shows no marking, and refuses a take-back.
     ///
     /// [LAW:dataflow-not-control-flow] Both are the same commit over a different place: the
-    /// client's own selection, or the words to take back standing as one.
+    /// client's own selection or marked text, or the words to take back standing as one.
     static func decide(_ request: InsertRequest, against reading: FieldReading, after run: Run?) -> Result<Commit, Untaken> {
         switch (request.takeBack, reading) {
         case (nil, .unreadable(let reason)):
-            .success(Commit(text: request.text, replacementRange: NSRange(location: NSNotFound, length: 0), placement: .unfitted(reason), run: nil))
+            .success(Commit(text: request.text, replacementRange: NSRange(location: NSNotFound, length: 0), placement: .unfitted(reason), run: nil,
+                            marking: request.marking.isEmpty ? .none : .unshown(reason)))
         case (_?, .unreadable(let reason)):
             .failure(.unreadable(reason))
         case (nil, .readable(let context)):
-            .success(fitted(request.text, at: dictating(at: context, after: run)))
+            .success(fitted(request.text, marking: request.marking, at: dictating(at: context, after: run)))
         case (let takeBack?, .readable(let context)):
-            takingBack(takeBack, from: context).map { fitted(request.text, at: $0) }
+            takingBack(takeBack, from: context).map { fitted(request.text, marking: "", at: $0) }
         }
     }
 
@@ -162,34 +218,40 @@ public nonisolated struct Commit: Equatable, Sendable {
         }
     }
 
-    /// `transcript` fitted between the text before `place` and what follows it, the restored text
-    /// first, which goes in after it as it was.
-    private static func fitted(_ transcript: String, at place: Place) -> Commit {
-        let fitting = Fitting.fit(transcript, between: place.before, and: place.restoring + place.after)
+    /// `transcript` and `marking` fitted as one between the text before `place` and what follows
+    /// it, the restored text first, which goes in after it as it was. The marking is shown after
+    /// the committed text; with none to show, marked text standing there is taken away where the
+    /// words do not replace it.
+    private static func fitted(_ transcript: String, marking: String, at place: Place) -> Commit {
+        let fitting = Fitting.fit(transcript, marking: marking, between: place.before, and: place.restoring + place.after)
         let text = fitting.text + place.restoring
+        let explicit = place.range.location != NSNotFound
+        let marked: Marking = !fitting.marking.isEmpty
+            ? .show(fitting.marking, at: NSRange(location: place.location + text.utf16.count, length: fitting.marking.utf16.count))
+            : place.overMarkedText && (explicit || text.isEmpty) ? .remove : .none
         return Commit(text: text, replacementRange: place.range,
                       placement: .fitted(Fitted(replaced: place.replaced, before: place.source, rules: fitting.rules)),
-                      run: Run(place.continuing + text, endingAt: place.location + text.utf16.count))
+                      run: Run(place.continuing + text, endingAt: place.location + text.utf16.count), marking: marked)
     }
 
-    /// A dictation's place: the selection, after the field's text, or after `run` where it ends
-    /// there and the field shows each of its units as the run wrote it or blank. iTerm2 answers
-    /// its screen, which is blank where the words just went until the program in it echoes them
-    /// (`screenTextInNSRange:`, `PTYTextView.m`), and the words the input method put there are
-    /// the authority on what they are. Text the field shows there that is neither is not theirs -
-    /// an edit over them, or another field with its caret at the same place - and the field
-    /// decides.
+    /// A dictation's place: the selection or the marked text, after the field's text, or after
+    /// `run` where it ends there and the field shows each of its units as the run wrote it or
+    /// blank. iTerm2 answers its screen, which is blank where the words just went until the program
+    /// in it echoes them (`screenTextInNSRange:`, `PTYTextView.m`), and the words the input method
+    /// put there are the authority on what they are. Text the field shows there that is neither is
+    /// not theirs - an edit over them, or another field with its caret at the same place - and the
+    /// field decides.
     private static func dictating(at context: DocumentContext, after run: Run?) -> Place {
         let standing = standing(run, at: context)
-        return Place(before: standing.before, after: context.after, location: context.selection.location,
-                     range: NSRange(location: NSNotFound, length: 0), replaced: context.selected, restoring: "", source: standing.source,
-                     continuing: standing.continuing)
+        return Place(before: standing.before, after: context.after, location: context.place.location,
+                     range: NSRange(location: NSNotFound, length: 0), replaced: context.place.replaced, restoring: "", source: standing.source,
+                     continuing: standing.continuing, overMarkedText: context.place.isMarked)
     }
 
-    /// The text that stands before the selection, where it came from, and the run's words it is
+    /// The text that stands before the place, where it came from, and the run's words it is
     /// continued from.
     private static func standing(_ run: Run?, at context: DocumentContext) -> (before: String, source: Before, continuing: String) {
-        guard let run, run.end == context.selection.location else { return (context.before, .field, "") }
+        guard let run, run.end == context.place.location else { return (context.before, .field, "") }
         let (shown, written) = (Array(context.before.utf16.suffix(run.words.utf16.count)), Array(run.words.utf16))
         guard shown.count == written.count, zip(shown, written).allSatisfy({ $0 == $1 || $0 == blank }) else {
             return (context.before, .fieldOverRun(run.range), "")
@@ -200,13 +262,24 @@ public nonisolated struct Commit: Equatable, Sendable {
 
     private static let blank = UTF16.CodeUnit(UInt8(ascii: " "))
 
-    /// A take-back's place: the words it names, standing as the selection. Proved against the field
-    /// alone, never a run: iTerm2 turns a replacement range into one delete per character, so only
-    /// words the field says are there may be taken back.
+    /// A take-back's place: the words it names, standing as the selection, immediately before the
+    /// caret or the marked text it ends. Proved against the field alone, never a run: iTerm2 turns a
+    /// replacement range into one delete per character, so only words the field says are there may
+    /// be taken back. Proved before anything is taken away, so a take-back that fails changes nothing.
+    ///
+    /// Naming no words, it is the press's marked text alone, which the field's own text it took the
+    /// place of goes back over at NSNotFound: a commit over marked text, as bem measured one.
     private static func takingBack(_ takeBack: InsertRequest.TakeBack, from context: DocumentContext) -> Result<Place, Untaken> {
-        Replacement.range(of: takeBack.replacing, caret: context.selection, before: context.before).mapError(Untaken.unfound).map { range in
+        let marked = context.place.isMarked
+        guard !takeBack.replacing.isEmpty else {
+            return marked
+                ? .success(Place(before: context.before, after: context.after, location: context.place.location, range: NSRange(location: NSNotFound, length: 0),
+                                 replaced: "", restoring: takeBack.restoring, source: .field, continuing: "", overMarkedText: true))
+                : .failure(.nothingMarked)
+        }
+        return Replacement.range(of: takeBack.replacing, caret: context.place.caret, before: context.before).mapError(Untaken.unfound).map { range in
             Place(before: context.before.droppingLast(units: range.length), after: context.after, location: range.location, range: range,
-                  replaced: takeBack.replacing, restoring: takeBack.restoring, source: .field, continuing: "")
+                  replaced: takeBack.replacing, restoring: takeBack.restoring, source: .field, continuing: "", overMarkedText: marked)
         }
     }
 }

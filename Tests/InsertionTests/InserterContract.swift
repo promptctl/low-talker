@@ -22,6 +22,7 @@ import Testing
         .refused(.noTextFieldHasFocus),
         .refused(.dictationIsInAnotherApp),
         .notYetTaken(characters: text.count, into: into),
+        .compositionEnded(CompositionEnded(into: into, kept: .committed(" Hello"))),
     ]
 
     /// What `insertion-probe` prints of an insert's outcome.
@@ -36,9 +37,10 @@ import Testing
     static func fake(answering answer: InsertionAnswer) -> FakeInputMethod {
         let inputMethod = FakeInputMethod()
         switch answer {
-        case .inserted(_, let into, _, _): inputMethod.reaching(into)
+        case .inserted(_, let into, _, _, _): inputMethod.reaching(into)
         case .refused(let refusal): inputMethod.refusing(.refused(refusal))
         case .notYetTaken(let characters, let into): inputMethod.refusing(.notYetTaken(NotYetTaken(characters: characters, into: into)))
+        case .compositionEnded(let ended): inputMethod.refusing(.compositionEnded(ended))
         }
         return inputMethod
     }
@@ -61,9 +63,10 @@ import Testing
     /// What each answer reads as, written out so the contract is not only that the two agree.
     static func expected(_ answer: InsertionAnswer) -> String {
         switch answer {
-        case let .inserted(characters, into, _, _): "inserted \(characters) into \(into)"
+        case let .inserted(characters, into, _, _, _): "inserted \(characters) into \(into)"
         case .refused(let refusal): "\(InsertFailure.refused(refusal))"
         case let .notYetTaken(characters, into): "\(InsertFailure.notYetTaken(NotYetTaken(characters: characters, into: into)))"
+        case .compositionEnded(let ended): "\(InsertFailure.compositionEnded(ended))"
         }
     }
 }

@@ -4,7 +4,7 @@ import InputMethodKit
 import Insertion
 import os
 
-/// The text input system's client, as this process calls it: the seven of the three dozen
+/// The text input system's client, as this process calls it: the nine of the three dozen
 /// members `IMKTextInput` offers that `Client` uses, and nothing else.
 ///
 /// [LAW:composability] The seam where this process meets macOS, named here rather than passing
@@ -30,6 +30,11 @@ public protocol TextInputClient {
     /// The text the client says is in `range`, or nil where it will not say.
     func string(in range: NSRange) -> String?
     func insertText(_ text: String, replacementRange: NSRange)
+    /// Where the client says its marked text is, {NSNotFound, 0} where it has none or will not say.
+    func markedRange() -> NSRange
+    /// Marked text: provisional, drawn in the client's own style and replaced by the next marked
+    /// text or commit. "" takes it away.
+    func setMarkedText(_ text: String, selectionRange: NSRange, replacementRange: NSRange)
 }
 
 /// The `IMKTextInput` macOS hands `activateServer`, as the port: each call passed through as it is.
@@ -49,6 +54,11 @@ struct IMKClient: TextInputClient {
     func selectedRange() -> NSRange { client.selectedRange() }
     func string(in range: NSRange) -> String? { client.attributedSubstring(from: range)?.string }
     func insertText(_ text: String, replacementRange: NSRange) { client.insertText(text, replacementRange: replacementRange) }
+    func markedRange() -> NSRange { client.markedRange() }
+    /// A plain string, so the client draws marked text in its own style, underlined in AppKit and WebKit.
+    func setMarkedText(_ text: String, selectionRange: NSRange, replacementRange: NSRange) {
+        client.setMarkedText(text, selectionRange: selectionRange, replacementRange: replacementRange)
+    }
 }
 
 /// What a client answers about the text field words committed into it would go to.
@@ -95,8 +105,9 @@ public protocol InputController: AnyObject {}
 /// Every controller reports focus and typing here, and the insert port asks here; those are the
 /// only doors, and all of them are on the main actor.
 ///
-/// Its whole state is each controller's cursor, from its activation until it is deactivated or
-/// ends: a fact macOS owns and this only mirrors. Usually one is live. Two windows of one app can
+/// Its state is each controller's cursor, from its activation until it is deactivated or ends: a
+/// fact macOS owns and this only mirrors; and the one composition the input method set
+/// (`composition`). Usually one cursor is live. Two windows of one app can
 /// both be activated with neither deactivated: TextEdit launched with restored windows put every
 /// word into the one behind the key window, because the cursor activated last was the one taken
 /// (low-reliability-z2z.n8z). Nothing the client says names the key window, so activation order is
@@ -105,8 +116,9 @@ public protocol InputController: AnyObject {}
 /// while it is not live - an activation in another app, or a key typed into another of its app,
 /// ruled it out - because a key typed into it later is still proof that it has the keyboard, and
 /// macOS need not activate it again first. [FRAMING:representation] The client is the document,
-/// and the one thing remembered of text already inserted is each cursor's last words, which stand
-/// only where the field shows nothing else in their place (`Client.run`).
+/// and what is remembered of text already put there is each cursor's last words, which stand only
+/// where the field shows nothing else in their place (`Client.run`), and the marked text of the
+/// composition, which stands only where the client reports it (`Client.marks`).
 public final class FocusedClient {
     /// Each controller's cursor, by the controller. Keyed by the controller rather than by the
     /// client's own identifier, because that identifier is minted anew at activation: in this Mac's
@@ -119,6 +131,91 @@ public final class FocusedClient {
     private struct Held {
         let cursor: Client
         var live: Bool
+    }
+
+    /// The composition this input method set, by the id of the press it shows: standing, as the
+    /// marked text set in a cursor's client, or ended by the app before the press ended it, with what
+    /// it kept. One at a time, as one press is open at a time: a composition begun replaces it.
+    ///
+    /// [LAW:one-source-of-truth] Here beside the cursors, and not on a `Client`: a deactivation
+    /// commits the marked text and lets its cursor go, and the press's next request still learns
+    /// what was kept. Like a cursor's run, it is the input method's claim about its own words,
+    /// proved against the client each time it is used (`Client.marks`), and never a client's answer kept.
+    private var composition: Composing?
+
+    private struct Composing {
+        let composition: Composition
+        var state: State
+
+        enum State {
+            case standing(String, in: Client)
+            case ended(CompositionEnded)
+        }
+    }
+
+    /// Where a request carrying a composition goes, by what is recorded of it.
+    public enum Continuing {
+        /// Nothing of it is recorded: the request begins it, wherever words go in front.
+        case begins
+        /// It stands, shown in this cursor's client, which its request goes to.
+        case stands(in: Client)
+        /// The app ended it, keeping what this says.
+        case ended(CompositionEnded)
+    }
+
+    /// Where a request continuing `composition` goes: to the client it stands in, so no refusal of
+    /// where new words go - the cursor in front having moved, several being live - ever leaves its
+    /// marked text standing.
+    ///
+    /// Focus that moved off that client ends it: the marked text it shows stays, as typed text, as
+    /// a deactivation leaves it - and this is the one place that sees focus move to an app that never
+    /// becomes a client, which nothing deactivates (`inFront`). A client that no longer shows it
+    /// ended it some other way, keeping or dropping it.
+    public func continuing(_ composition: Composition, for destination: Destination, whileInFrontIs frontmost: String?) -> Continuing {
+        guard let record = self.composition, record.composition == composition else { return .begins }
+        switch record.state {
+        case .ended(let ended):
+            return .ended(ended)
+        case let .standing(marked, cursor):
+            guard destination.admits(frontmost), cursor.application == frontmost else { return .ended(ending(cursor, kept: cursor.keep(marked))) }
+            guard cursor.marks(marked) != nil else { return .ended(ending(cursor, kept: .unknown)) }
+            return .stands(in: cursor)
+        }
+    }
+
+    /// Makes `commit` into `cursor`, for a request carrying `composition`, and records what the
+    /// client reports marked: the composition standing where its marking shows, and nothing where it
+    /// leaves none. [LAW:single-enforcer] Every commit passes here, so the record is written in one place.
+    public func commit(_ commit: Commit, into cursor: Client, for composition: Composition?) -> Marked? {
+        let marked = cursor.commit(commit, composing: composition != nil)
+        if let composition {
+            let shown: String? = if case (.show(let text, _), .shown?) = (commit.marking, marked) { text } else { nil }
+            self.composition = shown.map { Composing(composition: composition, state: .standing($0, in: cursor)) }
+        }
+        return marked
+    }
+
+    /// The app ended the composition in `controller`'s client itself (`commitComposition`, or a
+    /// deactivation): what it shows is committed, so it stands as typed text, and recorded as ended
+    /// for the press's next request. Nil where that client holds none standing.
+    public func keepComposition(of controller: any InputController) -> Kept? {
+        guard case let .standing(marked, cursor)? = composition?.state, held[ObjectIdentifier(controller)]?.cursor === cursor else { return nil }
+        let kept = cursor.keep(marked)
+        _ = ending(cursor, kept: kept)
+        return kept
+    }
+
+    /// Records the composition standing in `cursor` as ended, keeping `kept`.
+    private func ending(_ cursor: Client, kept: Kept) -> CompositionEnded {
+        let ended = CompositionEnded(into: cursor.application, kept: kept)
+        composition?.state = .ended(ended)
+        return ended
+    }
+
+    /// A composition standing in a cursor `gone` says is gone, ended without a call into its client,
+    /// which may be gone too: nothing says what became of its marked text.
+    private func endingStanding(where gone: (Client) -> Bool) {
+        if case let .standing(_, cursor)? = composition?.state, gone(cursor) { _ = ending(cursor, kept: .unknown) }
     }
 
     /// Told the app of a cursor that has become the one words go to, so words no cursor took are
@@ -153,6 +250,8 @@ public final class FocusedClient {
     /// takes another's with it: focus can move by activating the new client before deactivating
     /// the old.
     public func left(_ controller: any InputController) {
+        let leaving = held[ObjectIdentifier(controller)]?.cursor
+        endingStanding { $0 === leaving }
         changing { held[ObjectIdentifier(controller)] = nil }
     }
 
@@ -202,6 +301,7 @@ public final class FocusedClient {
     /// live - and it is the direction chosen, because a refusal is seen and answered while a
     /// commit into a proxy for a dead process is answered `inserted` and vanishes.
     public func applicationQuit(_ application: String) {
+        endingStanding { $0.application == application }
         changing { held = held.filter { $0.value.cursor.application != application } }
     }
 
@@ -459,10 +559,61 @@ public final class Client: CustomStringConvertible {
         }
     }
 
-    /// Makes `commit`: its text into the client, at its range.
-    func commit(_ commit: Commit) {
-        client.insertText(commit.text, replacementRange: commit.replacementRange)
+    /// Makes `commit`: its calls into the client, in order (`Commit.edits`). For a request of a press
+    /// showing a composition, what the client then reports marked: the marking where it says it is,
+    /// or nothing marked where the commit left none, each as the client itself answers.
+    ///
+    /// [LAW:no-silent-failure] A marking the client does not report back is put back (`unmarking`)
+    /// and answered unshown, so no marked text stands that the next read could not tell from the
+    /// field's own; marked text left where none should be is answered stranded, by its length.
+    func commit(_ commit: Commit, composing: Bool) -> Marked? {
+        make(commit.edits)
         run = commit.run
+        guard composing else { return nil }
+        switch commit.marking {
+        case .unshown(let reason):
+            return .unshown(reason.description)
+        case .show(_, let at):
+            let reported = client.markedRange()
+            guard reported != at else { return .shown }
+            make(commit.unmarking.edits)
+            return .unshown("it reported its marked text at \(reported), and it was set at \(at)")
+        case .none, .remove:
+            let reported = client.markedRange()
+            return reported.location == NSNotFound || reported.length == 0 ? .cleared : .stranded(length: reported.length)
+        }
+    }
+
+    private func make(_ edits: [Commit.Edit]) {
+        for edit in edits {
+            switch edit {
+            case let .insert(text, range): client.insertText(text, replacementRange: range)
+            case .mark(let text):
+                client.setMarkedText(text, selectionRange: NSRange(location: text.utf16.count, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        }
+    }
+
+    /// Whether the client shows `marked`, the marked text the input method set: where it reports
+    /// marked text of its length. The client's own answer, never its text, which a field reading
+    /// blanks would not give back (`Commit.standing`).
+    func marks(_ marked: String) -> NSRange? {
+        let reported = client.markedRange()
+        return reported.location != NSNotFound && reported.length == marked.utf16.count ? reported : nil
+    }
+
+    /// The marked text the input method set, committed as the client shows it, so it stands as typed
+    /// text, and the run carried on through it: what a client that ended the composition keeps.
+    /// None where the client shows it no longer. [LAW:nothing-unseen]
+    func keep(_ marked: String) -> Kept {
+        guard let range = marks(marked) else {
+            insertLog.notice("no marked text of the input method's stands in \(self, privacy: .public) to keep")
+            return .unknown
+        }
+        client.insertText(marked, replacementRange: NSRange(location: NSNotFound, length: 0))
+        run = Commit.Run((run.flatMap { $0.end == range.location ? $0.words : nil } ?? "") + marked, endingAt: range.location + range.length)
+        insertLog.notice("kept \(range.length, privacy: .public) UTF-16 units of the input method's marked text as typed text in \(self, privacy: .public)")
+        return .committed(marked)
     }
 }
 

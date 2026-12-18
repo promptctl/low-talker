@@ -48,7 +48,7 @@ func events(of make: () -> DictationInputController?, _ drive: (DictationInputCo
         #expect(said == [
             .made,
             .callback(.inline, .activatedWithoutUsableClient(holding: "holding no client")),
-            .callback(.inline, .deactivated(holding: "holding no client")),
+            .callback(.inline, .deactivated(holding: "holding no client", kept: nil)),
             .ended,
         ])
     }
@@ -62,7 +62,7 @@ func events(of make: () -> DictationInputController?, _ drive: (DictationInputCo
             controller.activate(field)
             controller.deactivateServer(nil)
         }
-        #expect(said == [.made, .callback(.inline, .activated(holding: held)), .callback(.inline, .deactivated(holding: held)), .ended])
+        #expect(said == [.made, .callback(.inline, .activated(holding: held)), .callback(.inline, .deactivated(holding: held, kept: nil)), .ended])
     }
 
     /// A key that is no steering key is declined, and the record says so and nothing of the key: not

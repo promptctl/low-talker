@@ -28,24 +28,49 @@ struct TakeBack: Sendable, Equatable {
         var words = 0
     }
 
-    /// One take-back, proved by the words it names before the caret.
+    /// One take-back, proved by the words it names before the caret, or by the composition it ends.
     struct Request: Sendable, Equatable {
         /// The app the latest of the inserts went to, which the take-back is asked of.
         let into: BundleID
-        /// The earlier dictation inside the words taken back, which goes back in their place.
-        let leaving: String
-        let takeBack: InsertRequest.TakeBack
+        let insert: InsertRequest
         /// The press's own words it takes back.
         let words: Int
 
-        var insert: InsertRequest { InsertRequest(leaving, into: .app(into.rawValue), takeBack: takeBack) }
+        /// What it takes back: the text the inserts landed as.
+        var replacing: String { insert.takeBack?.replacing ?? "" }
+        /// The field's own text it puts back.
+        var restoring: String { insert.takeBack?.restoring ?? "" }
     }
 
-    /// The take-back the press's inserts call for: none until they landed words to find it by,
-    /// since words that landed as nothing leave nothing before the caret to say where it is.
-    var request: Request? {
-        guard let landed, let takeBack = InsertRequest.TakeBack(replacing: landed.replacing, restoring: landed.restoring) else { return nil }
-        return Request(into: landed.into, leaving: landed.leaving, takeBack: takeBack, words: landed.words)
+    /// The press's composition standing in the field, and the app whose client shows it.
+    struct Standing: Sendable, Equatable {
+        let composition: Composition
+        let into: BundleID
+    }
+
+    /// The take-back the press's inserts call for, ending `standing`, the composition the press
+    /// shows, with them: none until they landed words to find it by, since words that landed as
+    /// nothing leave nothing before the caret to say where it is, unless a composition stands to.
+    func request(ending standing: Standing?) -> Request? {
+        guard let standing else {
+            guard let landed, let takeBack = InsertRequest.TakeBack(replacing: landed.replacing, restoring: landed.restoring) else { return nil }
+            return Request(into: landed.into, insert: InsertRequest(landed.leaving, into: .app(landed.into.rawValue), takeBack: takeBack), words: landed.words)
+        }
+        let into = landed?.into ?? standing.into
+        return Request(into: into, insert: InsertRequest(landed?.leaving ?? "", into: .app(into.rawValue), replacing: landed?.replacing ?? "",
+                                                         restoring: landed?.restoring ?? "", ending: standing.composition),
+                       words: landed?.words ?? 0)
+    }
+
+    /// What ends `standing` when the press ends some way other than a cancel: its marked text taken
+    /// away, the press's words staying where they landed; or, where none of the press's own landed,
+    /// the field's own text the marking alone took the place of put back over it, as the press found
+    /// the field.
+    func ending(_ standing: Standing) -> InsertRequest {
+        guard let landed, !landed.replacing.isEmpty else {
+            return InsertRequest("", into: .app(standing.into.rawValue), replacing: "", restoring: landed?.restoring ?? "", ending: standing.composition)
+        }
+        return InsertRequest("", showing: "", into: .app(standing.into.rawValue), in: standing.composition)
     }
 
     /// An insert of `press`'s that landed as `performed` says: `carried`, the hold's runs and who
@@ -55,8 +80,10 @@ struct TakeBack: Sendable, Equatable {
         let own = runs.filter { $0.said(by: press) }.map { Transcript(words: $0.words) } + [words]
         let earlier = runs.filter { !$0.said(by: press) }.map { Transcript(words: $0.words) }
         earlierWords += earlier.map(\.words.count).reduce(0, +)
-        // Until the press's own text is in the field, nothing it carried sits between its words.
-        guard self.landed != nil || own.contains(where: { !$0.text.isEmpty }) else { return }
+        // Until the press's own text is in the field, nothing it carried sits between its words. A
+        // request that landed nothing showed the press's marking alone, which took the place of
+        // what it replaced: the press's to put back.
+        guard self.landed != nil || own.contains(where: { !$0.text.isEmpty }) || performed.landed.isEmpty else { return }
         var landed = self.landed ?? Landed(into: performed.into)
         landed.into = performed.into
         landed.replacing += performed.landed

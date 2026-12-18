@@ -32,3 +32,17 @@ extension FocusedClient {
     @MainActor
     func took(_ cursor: Client) { took(cursor, by: cursor) }
 }
+
+extension Committer {
+    /// `place` of a request carrying no composition, which no record of one decides: the record a
+    /// fresh process holds.
+    @MainActor
+    static func place(_ request: InsertRequest, turn: Turn<InsertRequest>, inFront: () -> InFront) -> InsertRequest.Did {
+        place(request, turn: turn, focused: FocusedClient(arrived: { _ in }), inFront: inFront)
+    }
+
+    /// `insert` of a request carrying no composition, as `place` above.
+    func insert(_ request: InsertRequest, inFront: @escaping @MainActor @Sendable () -> InFront) -> Placed {
+        insert(request, focused: FocusedClient(arrived: { _ in }), inFront: inFront)
+    }
+}

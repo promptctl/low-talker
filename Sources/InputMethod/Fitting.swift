@@ -7,9 +7,16 @@ import Foundation
 /// [LAW:effects-at-boundaries] Pure over the text either side of where it goes, which `Commit`
 /// takes from one reading of the field.
 public nonisolated struct Fitting: Equatable, Sendable {
+    /// What goes in as typed text.
     public let text: String
+    /// What goes in after it as marked text: the transcript's last words, fitted with it as one.
+    public let marking: String
     /// The rules that changed the text.
     public let rules: Set<Rule>
+
+    public init(text: String, marking: String = "", rules: Set<Rule>) {
+        (self.text, self.marking, self.rules) = (text, marking, rules)
+    }
 
     /// One change fitting can make, in the order fitting applies them: the edges are trimmed first,
     /// the period goes before the capital is judged, and all of them before the spaces go on.
@@ -39,29 +46,33 @@ public nonisolated struct Fitting: Equatable, Sendable {
             }
         }
 
-        /// `text`, changed by this rule if the text around it calls for it. Every rule leaves an
-        /// empty text empty.
-        func apply(to text: String, between before: String, and after: String) -> String {
+        /// The edits this rule makes to `text`, if the text around it calls for any, last first, so
+        /// each leaves the ones before it where they were. Every rule edits only the text's edges,
+        /// and leaves an empty text empty.
+        fileprivate func edits(of text: String, between before: String, and after: String) -> [Edit] {
             switch self {
             case .trimmed:
-                return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let first = text.firstIndex(where: { !$0.isEdgeWhitespace }), let last = text.lastIndex(where: { !$0.isEdgeWhitespace }) else {
+                    return [Edit(text.startIndex..<text.endIndex, "", in: text)].compactMap { $0 }
+                }
+                return [Edit(text.index(after: last)..<text.endIndex, "", in: text), Edit(text.startIndex..<first, "", in: text)].compactMap { $0 }
             case .periodDropped:
                 let body = text.dropLast()
                 let closes = text.last == "." && body.last.map { $0 != "." && !$0.isWhitespace } ?? false
                 let continues = after.drop(while: \.isSpaceOrTab).first.map { $0.isLowercase || Self.clauseMarks.contains($0) } ?? false
-                return closes && continues && !Self.endsInInitialism(body) ? String(body) : text
+                return closes && continues && !Self.endsInInitialism(body) ? [Edit(body.endIndex..<text.endIndex, "", in: text)].compactMap { $0 } : []
             case .capitalized:
                 // Spaces, quotes and brackets sit between a sentence's end and its next word:
                 // `He said "Stop." ` and `Hi. (` each end one.
                 let end = trimmingEnd(before[...]) { $0.isSpaceOrTab || Self.openers.contains($0) || Self.closers.contains($0) }
                 let startsSentence = end.last.map { $0.isNewline || Self.terminal.contains($0) && !Self.endsInInitialism(end) } ?? true
                 guard startsSentence, let first = text.firstIndex(where: { !Self.openers.contains($0) }), text[first].isLowercase,
-                      !text[first...].prefix(while: { !$0.isWhitespace }).contains(where: \.isUppercase) else { return text }
-                return text.replacingCharacters(in: first...first, with: String(text[first]).capitalized)
+                      !text[first...].prefix(while: { !$0.isWhitespace }).contains(where: \.isUppercase) else { return [] }
+                return [Edit(first..<text.index(after: first), String(text[first]).capitalized, in: text)].compactMap { $0 }
             case .spacedBefore:
-                return Self.spaced(before, text) ? " " + text : text
+                return Self.spaced(before, text) ? [Edit(text.startIndex..<text.startIndex, " ", in: text)].compactMap { $0 } : []
             case .spacedAfter:
-                return Self.spaced(text, after) ? text + " " : text
+                return Self.spaced(text, after) ? [Edit(text.endIndex..<text.endIndex, " ", in: text)].compactMap { $0 } : []
             }
         }
 
@@ -126,21 +137,68 @@ public nonisolated struct Fitting: Equatable, Sendable {
         }
     }
 
-    /// `transcript` fitted between `before` and `after`, the text either side of where it goes.
-    /// The selection is what the transcript replaces, so it is not asked for.
+    /// `transcript`, then `marking`, fitted as one transcript between `before` and `after`, the text
+    /// either side of where they go, and cut again where the marking begins. The selection is what
+    /// the transcript replaces, so it is not asked for.
     ///
     /// A rule has fired when it changed the text.
     ///
     /// [LAW:dataflow-not-control-flow] Every rule runs, in `Rule.allCases` order; the text around
-    /// it decides whether one changes anything.
-    public static func fit(_ transcript: String, between before: String, and after: String) -> Fitting {
-        var (text, fired) = (transcript, Set<Rule>())
+    /// it decides whether one changes anything. [LAW:one-source-of-truth] One fit, cut after: the
+    /// words keep, once committed, the spacing, capital and closing period their marking showed,
+    /// since where one part ends is inside the text the rules see, and no rule edits there.
+    public static func fit(_ transcript: String, marking: String = "", between before: String, and after: String) -> Fitting {
+        var (text, cut, fired) = (transcript + marking, transcript.utf16.count, Set<Rule>())
         for rule in Rule.allCases {
-            let changed = rule.apply(to: text, between: before, and: after)
-            if changed != text { fired.insert(rule) }
-            text = changed
+            for edit in rule.edits(of: text, between: before, and: after) {
+                cut = edit.moving(cut, in: text)
+                text = edit.applied(to: text)
+                fired.insert(rule)
+            }
         }
-        return Fitting(text: text, rules: fired)
+        return Fitting(text: text.units(..<cut), marking: text.units(cut...), rules: fired)
+    }
+}
+
+private nonisolated extension String {
+    /// These UTF-16 units of it. A cut is where one part ended, so never inside a scalar.
+    func units(_ range: some RangeExpression<Int>) -> String {
+        String(decoding: Array(utf16)[range.relative(to: 0..<utf16.count)], as: UTF16.self)
+    }
+}
+
+/// One change a rule makes: the UTF-16 units of the text it replaces, and what goes in their place.
+private nonisolated struct Edit {
+    let units: Range<Int>
+    let replacement: String
+
+    /// Nil where it changes nothing, which is no edit: a rule has fired only when it changed the text.
+    init?(_ range: Range<String.Index>, _ replacement: String, in text: String) {
+        let units = text.utf16.distance(from: text.startIndex, to: range.lowerBound)..<text.utf16.distance(from: text.startIndex, to: range.upperBound)
+        guard String(text[range]) != replacement else { return nil }
+        (self.units, self.replacement) = (units, replacement)
+    }
+
+    func applied(to text: String) -> String {
+        text.units(..<units.lowerBound) + replacement + text.units(units.upperBound...)
+    }
+
+    /// Where `cut`, the UTF-16 unit where the marking begins in `text`, falls once this edit is made.
+    /// An edit inside the words before it moves it by what it adds or removes, and one inside the
+    /// marking leaves it. Trimming alone reaches across it, from a side with no words, and puts
+    /// nothing back. What goes in at it goes to the side with words, so the space before a marking
+    /// with nothing committed is marked, and the space after a commit with nothing marked is not.
+    func moving(_ cut: Int, in text: String) -> Int {
+        let before = units.upperBound < cut || units.upperBound == cut && !units.isEmpty
+        let after = units.lowerBound > cut || units.lowerBound == cut && !units.isEmpty
+        let insertedAtCut = units.isEmpty && units.lowerBound == cut
+        let wordsBeforeCut = text.units(..<cut).contains { !$0.isEdgeWhitespace }
+        return switch (before, after, insertedAtCut) {
+        case (true, _, _): cut + replacement.utf16.count - units.count
+        case (_, true, _): cut
+        case (_, _, true): wordsBeforeCut ? cut + replacement.utf16.count : cut
+        case (false, false, false): units.lowerBound
+        }
     }
 }
 
@@ -151,6 +209,9 @@ private nonisolated func trimmingEnd(_ text: Substring, _ trimmed: (Character) -
 private nonisolated extension Character {
     /// Whitespace within a line: a newline ends the line, which the rules read on its own.
     var isSpaceOrTab: Bool { isWhitespace && !isNewline }
+
+    /// What trimming takes off a transcript's edges: whitespace and newlines, as Foundation's set says.
+    var isEdgeWhitespace: Bool { unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) }
 
     /// Written in a script that puts no spaces between words: Han, kana, Thai, Lao, Myanmar or
     /// Khmer, or CJK punctuation and full-width forms (not halfwidth Hangul: Korean is spaced).

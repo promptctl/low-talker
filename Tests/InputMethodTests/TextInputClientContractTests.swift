@@ -37,6 +37,31 @@ import Testing
         #expect(field.text == "alpha")
     }
 
+    /// bem set marked text only at a caret, so a measured client marking over a selection or over
+    /// marked text, or taking an empty marking, fails the case that asks it, the field left as it was.
+    @Test func aMarkedTextAnswerNobodyMeasuredFailsTheCaseThatAsksIt() {
+        let atTheSelection = NSRange(location: NSNotFound, length: 0)
+        let selected = FakeTextInputClient(.appKit, holding: "alpha bravo")
+        selected.select(NSRange(location: 6, length: 5))
+        withKnownIssue { selected.setMarkedText("RN", selectionRange: NSRange(location: 2, length: 0), replacementRange: atTheSelection) }
+        #expect(selected.text == "alpha bravo")
+
+        let marked = FakeTextInputClient(.webKitTextArea, holding: "alpha")
+        marked.setMarkedText("RN", selectionRange: NSRange(location: 2, length: 0), replacementRange: atTheSelection)
+        withKnownIssue { marked.setMarkedText("RNG", selectionRange: NSRange(location: 3, length: 0), replacementRange: atTheSelection) }
+        withKnownIssue { marked.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: atTheSelection) }
+        #expect(marked.text == "alphaRN")
+    }
+
+    /// No client giving no document access was seen taking marked text.
+    @Test func aMarkingIntoAClientGivingNoDocumentAccessFailsTheCaseThatAsksIt() {
+        let field = FakeTextInputClient(.webKitInput, holding: "alpha")
+
+        withKnownIssue { field.setMarkedText("RN", selectionRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        #expect(field.text == "alpha")
+        #expect(field.markedRange().location == NSNotFound)
+    }
+
     /// Nobody said what a measured field keeps past its `maxlength`, so the fake fails the case
     /// that overflows one, and leaves the field as it was.
     @Test func anOverflowNobodyStatedFailsTheCaseThatGaveIt() {

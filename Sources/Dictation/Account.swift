@@ -3,6 +3,8 @@ import LowTalkerCore
 
 extension NoMicrophone: WordFree {}
 extension SerialQueueError: WordFree {}
+/// Word-free: it says the app and its reason, never the text the app kept.
+extension CompositionEnded: WordFree {}
 
 // An enum whose cases could one day carry the words names each case, so a case added
 // to it does not compile until it has said what it carries.
@@ -10,7 +12,7 @@ extension SerialQueueError: WordFree {}
 extension InsertFailure: Accounted {
     public var account: Account {
         switch self {
-        case .refused, .refusedForAnUnknownReason, .notYetTaken, .unreachable, .answererUnreadable: Account(facts: description)
+        case .refused, .refusedForAnUnknownReason, .notYetTaken, .unreachable, .answererUnreadable, .compositionEnded: Account(facts: description)
         }
     }
 }

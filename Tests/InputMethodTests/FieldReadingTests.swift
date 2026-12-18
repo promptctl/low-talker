@@ -18,6 +18,20 @@ import Testing
         return field
     }
 
+    /// Marked text standing is where words go: the text either side of it is read, never the marked
+    /// text itself, and none of it is the field's own selected text.
+    @Test func markedTextIsThePlaceWithTheTextEitherSideOfIt() {
+        let field = Self.field(.composing, holding: "Dear Sam.", selecting: NSRange(location: 9, length: 0))
+        field.setMarkedText(" Hello", selectionRange: NSRange(location: 6, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let made = field.calls.count
+
+        let (reading, event) = FieldReading.read(from: field)
+
+        #expect(reading == .readable(DocumentContext(place: .marked(NSRange(location: 9, length: 6)), before: "Dear Sam.", after: "")))
+        #expect(Array(field.calls.dropFirst(made)) == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 9), Self.text(15, 1_000), Self.text(15, 1)])
+        #expect(event == .readable(range: NSRange(location: 9, length: 6), marked: true, before: 9, after: 0, asks: 3))
+    }
+
     /// A caret: nothing selected, and the text either side read in one ask each, the after-read
     /// running past the field's end and answered with what is there.
     @Test func aCaretReadsTheTextEitherSideOfIt() {
@@ -26,8 +40,8 @@ import Testing
         let (reading, event) = FieldReading.read(from: field)
 
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 6, length: 0), selected: "", before: "alpha ", after: "bravo")))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 6), Self.text(6, 1_000)])
-        #expect(event == .readable(selection: NSRange(location: 6, length: 0), before: 6, after: 5, asks: 2))
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 6), Self.text(6, 1_000)])
+        #expect(event == .readable(range: NSRange(location: 6, length: 0), marked: false, before: 6, after: 5, asks: 2))
     }
 
     /// A client answering nothing for a range past its end has the after-read searched for the
@@ -40,8 +54,8 @@ import Testing
 
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 6, length: 0), selected: "", before: "alpha ", after: "bravo")))
         let searched = [1_000, 1, 2, 4, 8, 6, 5].map { Self.text(6, $0) }
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 6)] + searched)
-        #expect(event == .readable(selection: NSRange(location: 6, length: 0), before: 6, after: 5, asks: 8))
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 6)] + searched)
+        #expect(event == .readable(range: NSRange(location: 6, length: 0), marked: false, before: 6, after: 5, asks: 8))
     }
 
     /// A caret at the end of a field answering nothing past it settles in one ask after the whole
@@ -52,8 +66,8 @@ import Testing
         let (reading, event) = FieldReading.read(from: field)
 
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 5, length: 0), selected: "", before: "alpha", after: "")))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 5), Self.text(5, 1_000), Self.text(5, 1)])
-        #expect(event == .readable(selection: NSRange(location: 5, length: 0), before: 5, after: 0, asks: 3))
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 5), Self.text(5, 1_000), Self.text(5, 1)])
+        #expect(event == .readable(range: NSRange(location: 5, length: 0), marked: false, before: 5, after: 0, asks: 3))
     }
 
     /// A selection is read whole, and the text before it and after it.
@@ -64,8 +78,8 @@ import Testing
 
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 6, length: 5), selected: "bravo", before: "alpha ",
                                                      after: " charlie")))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(6, 5), Self.text(0, 6), Self.text(11, 1_000)])
-        #expect(event == .readable(selection: NSRange(location: 6, length: 5), before: 6, after: 8, asks: 3))
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(6, 5), Self.text(0, 6), Self.text(11, 1_000)])
+        #expect(event == .readable(range: NSRange(location: 6, length: 5), marked: false, before: 6, after: 8, asks: 3))
     }
 
     /// A field longer than the bound each way is read a bound's worth either side, in one ask each.
@@ -76,8 +90,8 @@ import Testing
 
         let bound = String(repeating: "a", count: 1_000)
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 1_500, length: 0), selected: "", before: bound, after: bound)))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(500, 1_000), Self.text(1_500, 1_000)])
-        #expect(event == .readable(selection: NSRange(location: 1_500, length: 0), before: 1_000, after: 1_000, asks: 2))
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(500, 1_000), Self.text(1_500, 1_000)])
+        #expect(event == .readable(range: NSRange(location: 1_500, length: 0), marked: false, before: 1_000, after: 1_000, asks: 2))
     }
 
     /// At the field's start nothing is before the caret, and the client is not asked for it.
@@ -87,8 +101,8 @@ import Testing
         let (reading, event) = FieldReading.read(from: field)
 
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 0, length: 0), selected: "", before: "", after: "alpha")))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 1_000)])
-        #expect(event == .readable(selection: NSRange(location: 0, length: 0), before: 0, after: 5, asks: 1))
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 1_000)])
+        #expect(event == .readable(range: NSRange(location: 0, length: 0), marked: false, before: 0, after: 5, asks: 1))
     }
 
     /// A client giving no document access is asked that and nothing more.
@@ -123,7 +137,7 @@ import Testing
 
         let reason = Unreadable.contradicted(asked: NSRange(location: 0, length: 20), answered: answered)
         #expect(reading == .unreadable(reason))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 20)])
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 20)])
         #expect(event == .unreadable(reason, asks: 1))
     }
 
@@ -147,7 +161,7 @@ import Testing
         let (reading, _) = FieldReading.read(from: field)
 
         #expect(reading == .readable(DocumentContext(selection: NSRange(location: 6, length: 0), selected: "", before: "alpha ", after: "👍")))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 6)] + [1_000, 1, 2, 4, 3].map { Self.text(6, $0) })
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 6)] + [1_000, 1, 2, 4, 3].map { Self.text(6, $0) })
     }
 
     /// A client giving a selection and no text over it contradicts itself at the first text asked.
@@ -158,7 +172,7 @@ import Testing
 
         let reason = Unreadable.contradicted(asked: NSRange(location: 0, length: 11), answered: nil)
         #expect(reading == .unreadable(reason))
-        #expect(field.calls == [.givesDocumentAccess, .selectedRange, Self.text(0, 11)])
+        #expect(field.calls == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 11)])
         #expect(event == .unreadable(reason, asks: 1))
     }
 
@@ -170,8 +184,8 @@ import Testing
         let since = Date.now
 
         #expect(cursor.read(reaching: 0) == .readable(DocumentContext(selection: NSRange(location: 6, length: 0), selected: "", before: "alpha ", after: "bravo")))
-        #expect(Array(field.calls.dropFirst(made)) == [.givesDocumentAccess, .selectedRange, Self.text(0, 6), Self.text(6, 1_000)])
-        let event = FieldReading.Event.readable(selection: NSRange(location: 6, length: 0), before: 6, after: 5, asks: 2)
+        #expect(Array(field.calls.dropFirst(made)) == [.givesDocumentAccess, .selectedRange, .markedRange, Self.text(0, 6), Self.text(6, 1_000)])
+        let event = FieldReading.Event.readable(range: NSRange(location: 6, length: 0), marked: false, before: 6, after: 5, asks: 2)
         #expect(try await loggedLines(category: "insert", since: since).contains("read the field of \(cursor): \(event)"))
     }
 

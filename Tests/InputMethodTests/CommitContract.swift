@@ -32,7 +32,7 @@ import Testing
         let client = FakeTextInputClient(in: Self.into, holding: before)
         let cursor = try client.cursor()
         let turn = Turn<InsertRequest>()
-        _ = Committer.place(request, turn: turn, inFront: { InFront.seen(.success(cursor), in: Self.into) })
+        _ = Committer.place(request, turn: turn, focused: FocusedClient(arrived: { _ in }), inFront: { InFront.seen(.success(cursor), in: Self.into) })
         let waited = turn.wait(.zero)
         guard case .answered(let answer, _) = waited else { Issue.record("\(waited)"); return }
 
@@ -42,6 +42,83 @@ import Testing
 
         #expect(Result { () throws(InsertFailure) in try inputMethod.insert(request) } == Result { () throws(InsertFailure) in try answer.outcome(of: request) })
         #expect(inputMethod.field == client.text)
+    }
+
+    static let composition = Composition(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000C")!)
+
+    /// One step of a press's composition: a request, or the app ending the composition itself.
+    enum Step: Sendable, CustomStringConvertible {
+        case request(InsertRequest)
+        case appEndsIt
+
+        var description: String {
+            switch self {
+            case .request(let request): "the request \(request.asked)"
+            case .appEndsIt: "the app ending the composition"
+            }
+        }
+
+        /// `text` committed, then `marking` shown after it.
+        static func show(_ marking: String, after text: String = "") -> Step {
+            .request(InsertRequest(text, showing: marking, into: .app(into), in: composition))
+        }
+
+        /// The composition ended with what the press put before it taken back.
+        static func takeBack(_ replacing: String, restoring: String) -> Step {
+            .request(InsertRequest("", into: .app(into), replacing: replacing, restoring: restoring, ending: composition))
+        }
+    }
+
+    /// A field holding `before`, its last `selected` characters selected, and a press's steps.
+    struct Composing: Sendable, CustomTestStringConvertible {
+        let before: String
+        let selected: Int
+        let steps: [Step]
+
+        var testDescription: String { "\(steps.map(\.description).joined(separator: ", then ")) into \(before.debugDescription)" }
+    }
+
+    /// Words fitting leaves as they are, as the fake lands them.
+    static let compositions = [
+        Composing(before: "say ", selected: 0, steps: [.show("hello"), .show("hello there"), .show(" there", after: "hello"), .show("", after: " there")]),
+        Composing(before: "say goodbye", selected: 7, steps: [.show("hello"), .takeBack("", restoring: "goodbye")]),
+        Composing(before: "say ", selected: 0, steps: [.show("hello there"), .show(" there", after: "hello"), .takeBack("hello", restoring: "")]),
+        Composing(before: "say ", selected: 0, steps: [.show("hello"), .appEndsIt, .show(" there", after: "hello")]),
+        Composing(before: "say ", selected: 0, steps: [.show("hello"), .show("")]),
+    ]
+
+    /// What a press's composition does to the field, step by step, and what each request answers:
+    /// the input method's over the fake field composing as NSTextInputClient says, and the
+    /// `FakeInputMethod`'s, handed the same document.
+    @MainActor
+    @Test(arguments: compositions)
+    func theFakeAndTheInputMethodComposeTheSame(_ composing: Composing) throws {
+        let client = FakeTextInputClient(in: Self.into, .composing, holding: composing.before)
+        let units = String(composing.before.suffix(composing.selected)).utf16.count
+        client.select(NSRange(location: composing.before.utf16.count - units, length: units))
+        let cursor = try client.cursor()
+        let focused = FocusedClient(arrived: { _ in })
+        focused.took(cursor)
+        let inputMethod = FakeInputMethod()
+        inputMethod.reaching(Self.into)
+        _ = try inputMethod.insert(InsertRequest(composing.before, into: .app(Self.into)))
+        inputMethod.selecting(composing.selected)
+
+        for step in composing.steps {
+            switch step {
+            case .appEndsIt:
+                _ = focused.keepComposition(of: cursor)
+                inputMethod.appEndingComposition()
+            case .request(let request):
+                let turn = Turn<InsertRequest>()
+                _ = Committer.place(request, turn: turn, focused: focused, inFront: { InFront.seen(.success(cursor), in: Self.into) })
+                let answer = turn.wait(.zero).answer
+                #expect(Result { () throws(InsertFailure) in try inputMethod.insert(request) } == Result { () throws(InsertFailure) in try answer.outcome(of: request) },
+                        "\(step)")
+            }
+            #expect(inputMethod.shown == client.text, "\(step)")
+            #expect(inputMethod.marking == client.marked.map { (client.text as NSString).substring(with: $0) } ?? "", "\(step)")
+        }
     }
 
     /// What a read of the text before the cursor answers: the input method's over the fake field,

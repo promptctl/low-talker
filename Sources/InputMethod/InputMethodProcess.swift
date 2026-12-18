@@ -74,7 +74,7 @@ public nonisolated struct InputMethodProcess: Sendable {
     /// Answers `request` within the committer's bound, from the cursor in front as the readings
     /// find it on the main actor. Blocks the caller, so it belongs on the insert port's queue.
     public func insert(_ request: InsertRequest) -> Placed {
-        committer.insert(request, inFront: inFront(for: request.destination))
+        committer.insert(request, focused: focused, inFront: inFront(for: request.destination))
     }
 
     /// The text before the cursor a dictation's first words would go to, within the committer's

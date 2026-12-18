@@ -5,6 +5,7 @@ import InputMethodFakes
 import Insertion
 import InsertionFakes
 import Synchronization
+import TestProbes
 import Testing
 
 /// The controller answers the key-downs IMK hands it. Return and Escape are the two it decides: a
@@ -219,5 +220,87 @@ import Testing
     /// after any build succeeded. [LAW:one-source-of-truth]
     @Test func theControllerAnswersToTheNameThePlistNames() {
         #expect(NSStringFromClass(DictationInputController.self) == "DictationInputController")
+    }
+
+    private static let composition = Composition(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000D")!)
+
+    /// `marking` shown after `text`, in a press's composition, as the insert port asks it, from a
+    /// thread that is not the main one.
+    private func show(_ marking: String, after text: String = "", into destination: Destination = .cursorInFront,
+                      through assembled: AssembledProcess) async -> InsertionAnswer {
+        let process = assembled.process!
+        let request = InsertRequest(text, showing: marking, into: destination, in: Self.composition)
+        return await onAThreadOfItsOwn { process.insert(request).answer }
+    }
+
+    private static let kept = CompositionEnded(into: "com.example.editor", kept: .committed(" Hello"))
+
+    /// Asked by the client to commit its composition, the controller keeps what it shows as typed
+    /// text, and the press's next request learns so.
+    @Test(.timeLimit(.minutes(1))) func commitCompositionKeepsTheShownWords() async throws {
+        let assembled = AssembledProcess()
+        let field = FakeTextInputClient(.composing, holding: "Dear Sam.")
+        var after: InsertionAnswer?
+        let events = try await events(of: { assembled.controller() }) { controller in
+            controller.activate(field)
+            _ = await self.show(" hello", through: assembled)
+            controller.commitComposition(nil)
+            after = await self.show(" there", into: .app("com.example.editor"), through: assembled)
+        }
+
+        #expect(field.text == "Dear Sam. Hello")
+        #expect(field.marked == nil)
+        #expect(after == .compositionEnded(Self.kept))
+        #expect(events.contains { if case .callback(_, .committedComposition(kept: .committed(" Hello"), _)) = $0 { true } else { false } })
+    }
+
+    /// Focus leaving the client ends the composition: what it shows stays as typed text, kept while
+    /// the client is still the controller's to call, and the press's next request learns so though
+    /// the client came back.
+    @Test(.timeLimit(.minutes(1))) func deactivatingKeepsTheShownWords() async throws {
+        let assembled = AssembledProcess()
+        let field = FakeTextInputClient(.composing, holding: "Dear Sam.")
+        var after: InsertionAnswer?
+        let events = try await events(of: { assembled.controller() }) { controller in
+            controller.activate(field)
+            _ = await self.show(" hello", through: assembled)
+            controller.deactivateServer(nil)
+            controller.activate(field)
+            after = await self.show(" there", into: .app("com.example.editor"), through: assembled)
+        }
+
+        #expect(field.text == "Dear Sam. Hello")
+        #expect(after == .compositionEnded(Self.kept))
+        #expect(events.contains { if case .callback(_, .deactivated(_, kept: .committed(" Hello"))) = $0 { true } else { false } })
+    }
+
+    /// One click can bring both: the commit keeps the words, and the deactivation after it finds
+    /// none of the input method's standing, so they go in once.
+    @Test(.timeLimit(.minutes(1))) func commitThenDeactivateKeepsTheWordsOnce() async throws {
+        let assembled = AssembledProcess()
+        let field = FakeTextInputClient(.composing, holding: "Dear Sam.")
+        let events = try await events(of: { assembled.controller() }) { controller in
+            controller.activate(field)
+            _ = await self.show(" hello", through: assembled)
+            controller.commitComposition(nil)
+            controller.deactivateServer(nil)
+        }
+
+        #expect(field.text == "Dear Sam. Hello")
+        #expect(events.contains { if case .callback(_, .deactivated(_, kept: nil)) = $0 { true } else { false } })
+    }
+
+    /// A client showing none of the input method's marked text is left alone.
+    @Test func aClientShowingNoCompositionIsLeftAlone() async throws {
+        let assembled = AssembledProcess()
+        let field = FakeTextInputClient(holding: "Dear Sam.")
+        let events = try await events(of: { assembled.controller() }) { controller in
+            controller.activate(field)
+            controller.commitComposition(nil)
+        }
+
+        #expect(field.text == "Dear Sam.")
+        #expect(!field.calls.contains { if case .insertText = $0 { true } else if case .setMarkedText = $0 { true } else { false } })
+        #expect(events.contains { if case .callback(_, .committedComposition(kept: nil, _)) = $0 { true } else { false } })
     }
 }
